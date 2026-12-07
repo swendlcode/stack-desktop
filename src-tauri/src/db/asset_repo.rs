@@ -559,6 +559,45 @@ impl AssetRepository {
         Ok(())
     }
 
+    /// Rename one tag everywhere it appears.
+    ///
+    /// The DISTINCT is load bearing: an asset that already carries both names
+    /// would otherwise end up with the new one twice.
+    pub fn rename_tag_everywhere(&self, old_tag: &str, new_tag: &str) -> Result<usize> {
+        let conn = self.db.get()?;
+        let n = conn.execute(
+            "UPDATE assets
+             SET user_tags = (
+               SELECT json_group_array(v) FROM (
+                 SELECT DISTINCT CASE WHEN value = ?1 THEN ?2 ELSE value END AS v
+                 FROM json_each(assets.user_tags)
+               )
+             ),
+             updated_at = strftime('%s','now')
+             WHERE json_valid(user_tags) AND user_tags != '[]'
+               AND EXISTS (SELECT 1 FROM json_each(user_tags) WHERE value = ?1)",
+            params![old_tag, new_tag],
+        )?;
+        Ok(n)
+    }
+
+    /// Strip one tag from every asset carrying it.
+    pub fn remove_tag_everywhere(&self, tag: &str) -> Result<usize> {
+        let conn = self.db.get()?;
+        let n = conn.execute(
+            "UPDATE assets
+             SET user_tags = COALESCE(
+               (SELECT json_group_array(value) FROM json_each(assets.user_tags) WHERE value != ?1),
+               '[]'
+             ),
+             updated_at = strftime('%s','now')
+             WHERE json_valid(user_tags) AND user_tags != '[]'
+               AND EXISTS (SELECT 1 FROM json_each(user_tags) WHERE value = ?1)",
+            params![tag],
+        )?;
+        Ok(n)
+    }
+
     pub fn increment_play_count(&self, id: &str) -> Result<()> {
         let conn = self.db.get()?;
         conn.execute(

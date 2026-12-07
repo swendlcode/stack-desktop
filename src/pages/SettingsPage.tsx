@@ -26,6 +26,7 @@ import { ZoomSetting } from '../components/settings/ZoomSetting';
 import { SettingRow, SettingSection, Toggle } from '../components/settings/primitives';
 import { WebAccessSettings } from '../components/settings/WebAccessSettings';
 import { PluginFolderSettings } from '../components/settings/PluginFolderSettings';
+import { LabelSettings } from '../components/settings/LabelSettings';
 import { packQueryKeys } from '../hooks/usePacks';
 import { assetQueryKeys } from '../hooks/useAssets';
 import { libraryTreeKey } from '../hooks/useLibraryTree';
@@ -653,6 +654,14 @@ export function SettingsPage() {
               onChange={handlePlaygroundModeToggle}
             />
           </SettingRow>
+        </SettingSection>
+
+        {/* ── Labels ── */}
+        <SettingSection
+          title="Labels"
+          description="A label is a colour plus a tag. Renaming or deleting one here reaches every sample carrying it."
+        >
+          <LabelSettings />
         </SettingSection>
 
         {/* ── Plugins ── */}

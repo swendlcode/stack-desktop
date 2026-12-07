@@ -252,6 +252,38 @@ CREATE INDEX IF NOT EXISTS idx_facet_type_space      ON assets(type, space)     
 CREATE INDEX IF NOT EXISTS idx_facet_type_role       ON assets(type, role)         WHERE index_status != 'missing';
 "#,
 ),
+(
+    "014_label_indexes",
+    // Filtering by label is an EXISTS over json_each(user_tags), and without
+    // an index SQLite has to parse the JSON of every candidate row to answer
+    // it. Measured on a copy of a 168,887-asset library with 2,800 tagged
+    // rows: a type-scoped count under a label filter cost 45ms and an
+    // unscoped one 95ms; with the first index below, 4ms and 5ms.
+    //
+    // The composites are migration 013's lesson again. `build_where` feeds
+    // all nine branches of the facet query, and with only the single-column
+    // index the planner kept `idx_facet_type_instrument` and went on parsing
+    // JSON per candidate: one branch stayed at 40ms, so nine of them is
+    // roughly a third of a second every time a label is ticked. Leading with
+    // the tagged predicate takes that branch to 2ms. Each index builds in
+    // under 100ms on that library.
+    //
+    // The predicate is spelled exactly as `build_where` emits it, including
+    // the `user_tags IS NOT NULL AND user_tags != '[]'` pair, which is there
+    // to be matched rather than to be true.
+    r#"
+CREATE INDEX IF NOT EXISTS idx_assets_tagged ON assets(type) WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_instrument ON assets(type, instrument)   WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_subtype    ON assets(type, subtype)      WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_loop_type  ON assets(type, loop_type)    WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_genre      ON assets(type, genre)        WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_energy     ON assets(type, energy_level) WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_texture    ON assets(type, texture)      WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_space      ON assets(type, space)        WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+CREATE INDEX IF NOT EXISTS idx_facet_tagged_role       ON assets(type, role)         WHERE user_tags IS NOT NULL AND user_tags != '[]' AND index_status != 'missing';
+"#,
+),
 ];
 
 pub fn run(conn: &mut Connection) -> Result<()> {

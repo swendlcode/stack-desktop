@@ -430,6 +430,8 @@ pub fn run() {
             commands::asset_commands::toggle_favorite,
             commands::asset_commands::add_tag,
             commands::asset_commands::remove_tag,
+            commands::asset_commands::rename_tag_everywhere,
+            commands::asset_commands::remove_tag_everywhere,
             commands::asset_commands::increment_play_count,
             commands::asset_commands::get_waveform,
             commands::asset_commands::get_midi_notes,

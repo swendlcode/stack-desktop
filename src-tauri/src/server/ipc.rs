@@ -46,6 +46,12 @@ pub async fn dispatch(app: AppHandle, cmd: &str, body: Value) -> Result<Value, S
         "toggle_favorite" => to_val(ac::toggle_favorite(f!("id"), app.state()).await?),
         "add_tag" => to_val(ac::add_tag(f!("id"), f!("tag"), app.state()).await?),
         "remove_tag" => to_val(ac::remove_tag(f!("id"), f!("tag"), app.state()).await?),
+        "rename_tag_everywhere" => {
+            to_val(ac::rename_tag_everywhere(f!("oldTag"), f!("newTag"), app.state()).await?)
+        }
+        "remove_tag_everywhere" => {
+            to_val(ac::remove_tag_everywhere(f!("tag"), app.state()).await?)
+        }
         "increment_play_count" => {
             to_val(ac::increment_play_count(f!("id"), app.state()).await?)
         }

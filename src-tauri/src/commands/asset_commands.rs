@@ -70,6 +70,26 @@ pub async fn remove_tag(id: String, tag: String, state: State<'_, AppState>) -> 
 }
 
 #[tauri::command]
+pub async fn rename_tag_everywhere(
+    old_tag: String,
+    new_tag: String,
+    state: State<'_, AppState>,
+) -> Result<usize> {
+    let repo = state.asset_repo.clone();
+    tokio::task::spawn_blocking(move || repo.rename_tag_everywhere(&old_tag, &new_tag))
+        .await
+        .map_err(|e| crate::error::StackError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn remove_tag_everywhere(tag: String, state: State<'_, AppState>) -> Result<usize> {
+    let repo = state.asset_repo.clone();
+    tokio::task::spawn_blocking(move || repo.remove_tag_everywhere(&tag))
+        .await
+        .map_err(|e| crate::error::StackError::Other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn increment_play_count(id: String, state: State<'_, AppState>) -> Result<()> {
     let repo = state.asset_repo.clone();
     tokio::task::spawn_blocking(move || repo.increment_play_count(&id))

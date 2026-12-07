@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { TickCircle } from './icons';
 
 export interface ContextMenuItem {
   label: string;
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
+  /** Ticked state for an item that toggles something — a label, say. */
+  checked?: boolean;
+  /** A colour dot shown before the label. */
+  swatch?: string;
 }
 
 interface ContextMenuProps {
@@ -89,7 +94,16 @@ export function ContextMenu({ x, y, items, onClose, trigger }: ContextMenuProps)
                 : 'text-stack-white hover:bg-gray-700/80'
             }`}
           >
-            {item.label}
+            {item.swatch && (
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: item.swatch }}
+              />
+            )}
+            <span className="flex-1 truncate">{item.label}</span>
+            {item.checked && (
+              <TickCircle size={14} variant="Bold" color="var(--color-accent)" />
+            )}
           </button>
         )
       )}

@@ -1,4 +1,15 @@
 {
+  "1.0.35": {
+    "date": "2026-12-07",
+    "title": "Relevance, labels and column widths",
+    "summary": "Search puts the closest matches first, samples can carry a colour label, and the columns go where you want them.",
+    "highlights": [
+      "Search results are ranked by how closely they match, with the filename counting for most.",
+      "Put a phrase in quotes to find those words together.",
+      "Labels: colour a sample, filter by it, and manage the set in Settings.",
+      "Drag a column edge to resize it, double-click an edge to reset it. Widths are remembered."
+    ]
+  },
   "1.0.34": {
     "date": "2026-11-27",
     "title": "Loop, gain and the log",

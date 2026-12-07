@@ -5,6 +5,12 @@ import { DEFAULT_FILTERS, DEFAULT_SORT } from '../types';
 interface FilterStore {
   filters: AssetFilters;
   sort: SortOptions;
+  /**
+   * The sort that was in force before a search took over with relevance, so
+   * clearing the box puts the list back the way the user left it. Not
+   * persisted: it only has a meaning for as long as the search does.
+   */
+  sortBeforeSearch: SortOptions | null;
   setQuery: (query: string) => void;
   setBpmRange: (min: number | null, max: number | null) => void;
   toggleType: (type: AssetType) => void;
@@ -23,6 +29,8 @@ interface FilterStore {
   toggleGenre: (genre: string) => void;
   clearGenres: () => void;
   toggleFavoritesOnly: () => void;
+  toggleTag: (tag: string) => void;
+  clearTags: () => void;
   setPathPrefix: (prefix: string | null) => void;
   setPathPrefixes: (prefixes: string[]) => void;
   setSort: (sort: SortOptions) => void;
@@ -60,7 +68,9 @@ function loadSort(): SortOptions {
       (parsed.direction === 'asc' || parsed.direction === 'desc')
     ) {
       // Never resurrect shuffle across launches — it's a one-shot gesture.
-      if (parsed.field === 'random') return DEFAULT_SORT;
+      // Relevance is the same kind of thing: the app always starts with an
+      // empty box, and a relevance sort with no query ranks nothing.
+      if (parsed.field === 'random' || parsed.field === 'relevance') return DEFAULT_SORT;
       return parsed as SortOptions;
     }
   } catch {}
@@ -73,19 +83,36 @@ function saveSort(sort: SortOptions) {
   } catch {}
 }
 
+const RELEVANCE_SORT: SortOptions = { field: 'relevance', direction: 'desc' };
+
 export const useFilterStore = create<FilterStore>((set) => ({
   filters: DEFAULT_FILTERS,
   sort: loadSort(),
+  sortBeforeSearch: null,
 
   // A new search starts from a clean slate. Leaving BPM, key, instrument and
   // the rest in place meant a search silently ran inside whatever was set
   // before, and returned nothing with no visible reason why. The view's own
   // context survives: which tab you are on (`types`), where you are scoped
   // (`pathPrefix`/`pathPrefixes`) and which pack you picked.
+  // Relevance rides on the same branch, for the same reason: with a query in
+  // the box, "most relevant" is what the list is for, and `last_played` is
+  // NULL for most of the library, so the old default left every result in one
+  // tied block ordered by id. Emptying the box hands the list back to whatever
+  // sort was in force before.
   setQuery: (query) =>
     set((s) => {
       const next = query.trim();
-      if (next === '' || next === s.filters.query.trim()) {
+      if (next === '') {
+        const restored =
+          s.sort.field === 'relevance' ? s.sortBeforeSearch ?? DEFAULT_SORT : s.sort;
+        return {
+          filters: { ...s.filters, query },
+          sort: restored,
+          sortBeforeSearch: null,
+        };
+      }
+      if (next === s.filters.query.trim()) {
         return { filters: { ...s.filters, query } };
       }
       return {
@@ -97,6 +124,8 @@ export const useFilterStore = create<FilterStore>((set) => ({
           pathPrefix: s.filters.pathPrefix,
           pathPrefixes: s.filters.pathPrefixes,
         },
+        sort: RELEVANCE_SORT,
+        sortBeforeSearch: s.sort.field === 'relevance' ? s.sortBeforeSearch : s.sort,
       };
     }),
 
@@ -158,6 +187,11 @@ export const useFilterStore = create<FilterStore>((set) => ({
       filters: { ...s.filters, favoritesOnly: !s.filters.favoritesOnly },
     })),
 
+  toggleTag: (tag) =>
+    set((s) => ({ filters: { ...s.filters, tags: toggle(s.filters.tags, tag) } })),
+
+  clearTags: () => set((s) => ({ filters: { ...s.filters, tags: [] } })),
+
   setPathPrefix: (pathPrefix) =>
     set((s) => ({ filters: { ...s.filters, pathPrefix } })),
 
@@ -172,7 +206,13 @@ export const useFilterStore = create<FilterStore>((set) => ({
   // Splice view would fall back to the whole library on "Clear all" if this
   // dropped it. The page that set it clears it when it unmounts.
   resetFilters: () =>
-    set((s) => ({ filters: { ...DEFAULT_FILTERS, pathPrefixes: s.filters.pathPrefixes } })),
+    set((s) => ({
+      filters: { ...DEFAULT_FILTERS, pathPrefixes: s.filters.pathPrefixes },
+      // Clearing the filters clears the query with them, so a relevance sort
+      // would be left ranking against nothing.
+      sort: s.sort.field === 'relevance' ? s.sortBeforeSearch ?? DEFAULT_SORT : s.sort,
+      sortBeforeSearch: null,
+    })),
 
   toggleEnergyLevel: (level) =>
     set((s) => ({

@@ -25,7 +25,12 @@ export interface AssetFilters {
   roles: string[];
 }
 
-export type SortField = 'filename' | 'bpm' | 'key' | 'duration' | 'pack' | 'added' | 'mostUsed' | 'mostRecent' | 'random';
+/**
+ * 'relevance' is bm25 over the FTS index, so it only means anything while
+ * there is a query to rank against. It is derived from the search box, never
+ * persisted as the resting default.
+ */
+export type SortField = 'filename' | 'bpm' | 'key' | 'duration' | 'pack' | 'added' | 'mostUsed' | 'mostRecent' | 'random' | 'relevance';
 export type SortDirection = 'asc' | 'desc';
 
 export interface SortOptions {

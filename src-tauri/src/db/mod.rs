@@ -1,5 +1,6 @@
 pub mod asset_repo;
 pub mod connection;
+pub mod fts_match;
 pub mod migrations;
 pub mod pack_repo;
 pub mod query_builder;

@@ -15,6 +15,7 @@ import { SmartSearch } from './SmartSearch';
 import { FacetDropdown } from './FacetDropdown';
 import { KeyPicker } from './KeyPicker';
 import { LoopTypeDropdown } from './LoopTypeDropdown';
+import { LabelDropdown } from './LabelDropdown';
 import { useFilterStore } from '../../stores/filterStore';
 import { useFacetCounts } from '../../hooks/useFacetCounts';
 import type { AssetType } from '../../types';
@@ -328,6 +329,7 @@ export function BrowserToolbar({
   searchPlaceholder = 'Search samples, packs, instruments…',
   showSearch = false,
   showLoopTypeFilter = true,
+  showLabelFilter = true,
 }: {
   resultCount: number;
   showFavoritesFilter?: boolean;
@@ -340,6 +342,8 @@ export function BrowserToolbar({
   showSearch?: boolean;
   /** One-Shots vs Loops — only meaningful for audio samples. */
   showLoopTypeFilter?: boolean;
+  /** The user's own labels. Renders nothing until there is at least one. */
+  showLabelFilter?: boolean;
 }) {
   const [draft, setDraft] = useSearch();
   const filters = useFilterStore((s) => s.filters);
@@ -368,6 +372,7 @@ export function BrowserToolbar({
     filters.keys.length +
     filters.scales.length +
     (filters.bpmMin != null || filters.bpmMax != null ? 1 : 0) +
+    filters.tags.length +
     (filters.favoritesOnly ? 1 : 0);
 
   return (
@@ -422,6 +427,7 @@ export function BrowserToolbar({
           <InstrumentDropdown />
           <GenreDropdown />
           {showLoopTypeFilter && <LoopTypeDropdown />}
+          {showLabelFilter && <LabelDropdown />}
           {showKeyFilter && <KeyPicker />}
           {showBpmFilter && <BpmDropdown />}
         </div>

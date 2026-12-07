@@ -1,44 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import { useFilterStore } from '../stores/filterStore';
+import { useSearchDraftStore } from '../stores/searchDraftStore';
 
 /**
- * Local input state debounced into the filter store query.
+ * The search box's value and setter.
  *
- * The draft is the source of truth while you type — reading the store back as
- * a plain effect dependency caused an infinite loop (type → store updates →
- * effect re-runs → repeat). So the draft is pushed to the store on a timer,
- * and the store is adopted back only when something *else* changed it: a
- * suggestion chip, "clear search", a link. `lastPushed` is what distinguishes
- * the two — an echo of our own write is ignored, anyone else's is taken.
+ * Both of the mounted boxes (the title bar's and the toolbar's) call this, so
+ * the draft, the debounce timer and the echo guard all live in one store
+ * rather than one copy per mount — see `searchDraftStore` for why that
+ * matters and for the loop the shape avoids.
  */
-export function useSearch(delayMs = 200) {
-  const setQuery = useFilterStore((s) => s.setQuery);
-  const storeQuery = useFilterStore((s) => s.filters.query);
-
-  const [draft, setDraft] = useState(storeQuery);
-  const draftRef = useRef(draft);
-  const lastPushed = useRef(storeQuery);
-
-  useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
-
-  useEffect(() => {
-    if (storeQuery !== lastPushed.current) {
-      lastPushed.current = storeQuery;
-      setDraft(storeQuery);
-    }
-  }, [storeQuery]);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      lastPushed.current = draftRef.current;
-      setQuery(draftRef.current);
-    }, delayMs);
-    return () => clearTimeout(t);
-    // Only re-run when the draft changes — not when the store query does.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, delayMs]);
-
+export function useSearch() {
+  const draft = useSearchDraftStore((s) => s.draft);
+  const setDraft = useSearchDraftStore((s) => s.setDraft);
   return [draft, setDraft] as const;
 }

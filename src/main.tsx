@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
 import { applyTheme, readPersistedTheme, readPersistedAccent } from './hooks/useTheme';
 import { initZoom } from './utils/appZoom';
+import { initColumnWidths } from './utils/columnWidths';
 import './index.css';
 
 // Apply the user's last-chosen theme BEFORE React mounts, so the first paint
@@ -14,6 +15,10 @@ applyTheme(readPersistedTheme(), readPersistedAccent());
 // Same reasoning for interface scale: restore it before the first paint rather
 // than letting the window draw at 100% and jump.
 initZoom();
+
+// And for column widths, which are custom properties on the root element: set
+// before React mounts, no column is ever seen at its default width first.
+initColumnWidths();
 
 // The webview's own context menu has no business in a desktop app — it offers
 // to reload the page. Anywhere the app wants a menu it renders its own and

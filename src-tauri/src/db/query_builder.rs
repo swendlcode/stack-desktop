@@ -1,6 +1,7 @@
 use rusqlite::types::Value;
 use std::sync::Mutex;
 
+use super::fts_match;
 use crate::models::{AssetFilters, SortOptions};
 use crate::search::QueryProcessor;
 
@@ -16,21 +17,99 @@ lazy_static::lazy_static! {
 
 /// Build a parameterized SELECT for the assets table based on filters + sort + pagination.
 pub fn build_search(filters: &AssetFilters, sort: &SortOptions, limit: i64, offset: i64) -> AssetQuery {
-    let (where_sql, mut params) = build_where(filters);
-    // waveform_data is intentionally projected as NULL — it's a large base64
-    // blob the grid never reads. The detail view fetches it lazily via
-    // get_waveform / useWaveformData (cached client-side with staleTime: Infinity).
-    // Keeping the slot as NULL preserves column indices for row_to_asset.
-    let mut sql = format!(
-        "SELECT id, path, filename, extension, type, pack_id, pack_name, \
+    // Relevance is the one sort that cannot be a column. `bm25()` is callable
+    // only inside the FTS query itself, and the text predicate `build_where`
+    // writes is a subquery, which an outer ORDER BY cannot reach into. So a
+    // ranked search carries the score out through a CTE and joins it, and
+    // `build_where` drops its text clause — the join does that work instead.
+    let ranked = if sort.field == "relevance" {
+        match_expression(filters)
+    } else {
+        None
+    };
+
+    let (where_sql, where_params) = build_where_with(
+        filters,
+        if ranked.is_some() { TextMode::Ranked } else { TextMode::Subquery },
+    );
+
+    let mut sql = String::new();
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(expr) = &ranked {
+        sql.push_str(&ranking_cte());
+        // The CTE's placeholder comes first in the statement, so its value has
+        // to be bound ahead of anything build_where produced. The other order
+        // does not fail loudly — it binds a BPM or a path prefix into the
+        // MATCH slot and quietly returns the wrong rows.
+        params.push(Value::Text(expr.clone()));
+    }
+    params.extend(where_params);
+
+    sql.push_str(&select_clause(ranked.is_some(), &where_sql));
+    sql.push_str(&order_clause(sort, ranked.is_some()));
+    params.push(Value::Integer(limit));
+    params.push(Value::Integer(offset));
+
+    AssetQuery { sql, params }
+}
+
+/// The CTE that carries a bm25 score out of the FTS query so the outer
+/// ORDER BY can reach it.
+///
+/// It projects only `id` and `fts_rank`. Joining `assets_fts` directly would
+/// be shorter and wrong: that also exposes filename, pack_name, instrument,
+/// user_tags, subtype and genre, every one of which `build_where` names
+/// unqualified, and each collision is an "ambiguous column name" at runtime
+/// rather than a compile error.
+fn ranking_cte() -> String {
+    format!(
+        "WITH matches AS (SELECT id, bm25(assets_fts, {}) AS fts_rank \
+         FROM assets_fts WHERE assets_fts MATCH ?) ",
+        fts_match::BM25_WEIGHTS
+    )
+}
+
+/// The projection and FROM. `waveform_data` is intentionally projected as
+/// NULL — it's a large base64 blob the grid never reads. The detail view
+/// fetches it lazily via get_waveform / useWaveformData (cached client-side
+/// with staleTime: Infinity). Keeping the slot as NULL preserves column
+/// indices for row_to_asset.
+///
+/// `id` is the only name the ranking CTE makes ambiguous, so it is the only
+/// one qualified.
+fn select_clause(ranked: bool, where_sql: &str) -> String {
+    format!(
+        "SELECT {}, path, filename, extension, type, pack_id, pack_name, \
          bpm, key_note, key_scale, duration_ms, sample_rate, channels, bit_depth, \
          instrument, subtype, loop_type, is_favorite, user_tags, play_count, last_played, rating, \
          meta, index_status, bpm_source, key_source, NULL AS waveform_data, \
          energy_level, texture, space, role, \
          created_at, updated_at, genre \
-         FROM assets WHERE 1=1{}",
+         {} WHERE 1=1{}",
+        if ranked { "assets.id" } else { "id" },
+        if ranked {
+            "FROM assets JOIN matches ON matches.id = assets.id"
+        } else {
+            "FROM assets"
+        },
         where_sql
-    );
+    )
+}
+
+fn order_clause(sort: &SortOptions, ranked: bool) -> String {
+    if sort.field == "random" {
+        return " ORDER BY RANDOM() LIMIT ? OFFSET ?".to_string();
+    }
+
+    if ranked {
+        // bm25 scores are negative and smallest-is-best, so "most relevant
+        // first" — the direction the UI calls desc — is ASC on the rank.
+        let direction = if sort.direction.eq_ignore_ascii_case("desc") { "ASC" } else { "DESC" };
+        return format!(
+            " ORDER BY matches.fts_rank {}, assets.id ASC LIMIT ? OFFSET ?",
+            direction
+        );
+    }
 
     let order_col = match sort.field.as_str() {
         "filename" => "filename COLLATE NOCASE",
@@ -41,36 +120,30 @@ pub fn build_search(filters: &AssetFilters, sort: &SortOptions, limit: i64, offs
         "added" => "created_at",
         "mostUsed" => "play_count",
         "mostRecent" => "last_played",
-        "random" => "RANDOM()",
+        // A relevance sort that reached here has no MATCH expression to rank
+        // by — an empty box, or a query that was all punctuation. Falling back
+        // to the ordinary default beats ordering by nothing: the sort is
+        // chosen by the presence of a query, and a stale one outlives it by a
+        // debounce tick every time the box is cleared.
+        "relevance" => "last_played",
         _ => "filename COLLATE NOCASE",
     };
-    if sort.field == "random" {
-        sql.push_str(" ORDER BY RANDOM() LIMIT ? OFFSET ?");
-    } else {
-        let direction = if sort.direction.eq_ignore_ascii_case("desc") { "DESC" } else { "ASC" };
-        // `id` is the tiebreaker, and it is not decoration. Every sort column
-        // here has ties, and the default one is the worst of them: ordering by
-        // `last_played` leaves every sample that has never been played in a
-        // single NULL group — most of the library. Without a second term
-        // SQLite is free to return a tied group in whatever order the scan
-        // happens to produce, and that order changes whenever a row is
-        // rewritten. Favouriting a sample is such a rewrite, so the list came
-        // back reshuffled and the row the user had just clicked was somewhere
-        // else, or on another page entirely: "I clicked Favorite and it
-        // disappeared".
-        //
-        // It costs nothing to prevent. SQLite satisfies the leading term from
-        // its index and only sorts within each tied block, so the paging stays
-        // on the same indexes it used before.
-        sql.push_str(&format!(
-            " ORDER BY {} {}, id ASC LIMIT ? OFFSET ?",
-            order_col, direction
-        ));
-    }
-    params.push(Value::Integer(limit));
-    params.push(Value::Integer(offset));
-
-    AssetQuery { sql, params }
+    let direction = if sort.direction.eq_ignore_ascii_case("desc") { "DESC" } else { "ASC" };
+    // `id` is the tiebreaker, and it is not decoration. Every sort column
+    // here has ties, and the default one is the worst of them: ordering by
+    // `last_played` leaves every sample that has never been played in a
+    // single NULL group — most of the library. Without a second term
+    // SQLite is free to return a tied group in whatever order the scan
+    // happens to produce, and that order changes whenever a row is
+    // rewritten. Favouriting a sample is such a rewrite, so the list came
+    // back reshuffled and the row the user had just clicked was somewhere
+    // else, or on another page entirely: "I clicked Favorite and it
+    // disappeared".
+    //
+    // It costs nothing to prevent. SQLite satisfies the leading term from
+    // its index and only sorts within each tied block, so the paging stays
+    // on the same indexes it used before.
+    format!(" ORDER BY {} {}, id ASC LIMIT ? OFFSET ?", order_col, direction)
 }
 
 /// Build a COUNT(*) query with the same filters (no sort/pagination).
@@ -181,82 +254,92 @@ pub fn build_facet_counts(filters: &AssetFilters) -> AssetQuery {
     AssetQuery { sql, params }
 }
 
-/// Build an FTS5 MATCH expression from query variants (original + synonyms +
-/// fuzzy). Each variant becomes an implicit-AND group of prefix tokens
-/// (`kick* drum*`); variants are OR'd. Tokens are stripped to alphanumeric
-/// characters so the expression can never hit FTS5 syntax errors — variants
-/// with no indexable tokens are dropped, and None means "no usable query"
-/// (caller falls back to LIKE).
-fn build_fts_match(queries: &[String]) -> Option<String> {
-    let mut groups: Vec<String> = Vec::new();
-    for q in queries {
-        let tokens: Vec<String> = q
-            .split_whitespace()
-            .map(|w| {
-                w.chars()
-                    .filter(|c| c.is_alphanumeric())
-                    .collect::<String>()
-            })
-            .filter(|t| !t.is_empty())
-            .map(|t| format!("{}*", t))
-            .collect();
-        if !tokens.is_empty() {
-            groups.push(format!("({})", tokens.join(" ")));
-        }
+/// The query variants a filter set searches on: the normalised query plus its
+/// synonyms, with any quoted phrases lifted out first.
+///
+/// Normalisation + synonyms only. Fuzzy variants used to be folded in here,
+/// matched against a hardcoded 28-word list, and they rewrote the user's query
+/// into other words: "crowd" became `(chord*) OR (cold*) OR (crowd*)` — 1,212
+/// rows instead of 119, most of them chords. A single character was worse: "c"
+/// expanded to nine terms including `c*` and scanned 41k rows in 245ms, on
+/// every keystroke. Typo tolerance belongs in `search::suggestions`, which
+/// offers corrections from `assets_vocab` — words that are actually in this
+/// library — rather than silently answering a different question.
+///
+/// Phrases skip the processor entirely, so `"vocal chop"` does not also match
+/// vox. Asking for the exact words is the point of quoting them.
+fn query_variants(bare: &str) -> Vec<String> {
+    if bare.trim().is_empty() {
+        return Vec::new();
     }
-    groups.sort();
-    groups.dedup();
-    if groups.is_empty() {
-        None
-    } else {
-        Some(groups.join(" OR "))
+    let processed = {
+        let mut processor = QUERY_PROCESSOR.lock().unwrap();
+        processor.process_query(bare, &[])
+    };
+
+    let mut variants = vec![processed.normalized.clone()];
+    variants.extend(processed.expanded_terms);
+    variants.sort();
+    variants.dedup();
+    variants.retain(|q| !q.trim().is_empty());
+    if variants.is_empty() {
+        variants.push(bare.to_string());
     }
+    variants
+}
+
+/// The FTS5 MATCH expression for a filter set, or None when the query has no
+/// indexable tokens at all. Both the subquery predicate and the ranking CTE
+/// derive it here, so a phrase can never make the header count disagree with
+/// the rows underneath it.
+fn match_expression(filters: &AssetFilters) -> Option<String> {
+    if filters.query.trim().is_empty() {
+        return None;
+    }
+    let (phrases, bare) = fts_match::split_phrases(&filters.query);
+    fts_match::build_match_expression(&phrases, &query_variants(&bare))
+}
+
+/// Whether the text part of the query is a predicate on `assets` or has
+/// already been answered by a join.
+#[derive(Clone, Copy, PartialEq)]
+enum TextMode {
+    /// `AND id IN (SELECT id FROM assets_fts WHERE … MATCH ?)` — the shape
+    /// every count and facet branch uses.
+    Subquery,
+    /// Nothing: `build_search`'s ranked path has the MATCH in a CTE joined to
+    /// `assets`, which restricts the rows already. Emitting the predicate here
+    /// as well would bind the same expression twice and gain nothing.
+    Ranked,
 }
 
 fn build_where(filters: &AssetFilters) -> (String, Vec<Value>) {
+    build_where_with(filters, TextMode::Subquery)
+}
+
+fn build_where_with(filters: &AssetFilters, text: TextMode) -> (String, Vec<Value>) {
     let mut sql = String::new();
     let mut params: Vec<Value> = Vec::new();
 
-    if !filters.query.trim().is_empty() {
-        // Normalisation + synonyms only. Fuzzy variants used to be folded in
-        // here, matched against a hardcoded 28-word list, and they rewrote the
-        // user's query into other words: "crowd" became
-        // `(chord*) OR (cold*) OR (crowd*)` — 1,212 rows instead of 119, most
-        // of them chords. A single character was worse: "c" expanded to nine
-        // terms including `c*` and scanned 41k rows in 245ms, on every
-        // keystroke. Typo tolerance belongs in `search::suggestions`, which
-        // offers corrections from `assets_vocab` — words that are actually in
-        // this library — rather than silently answering a different question.
-        let processed_query = {
-            let mut processor = QUERY_PROCESSOR.lock().unwrap();
-            processor.process_query(&filters.query, &[])
-        };
-
-        let mut search_conditions = Vec::new();
-        let mut all_queries = vec![processed_query.normalized.clone()];
-        all_queries.extend(processed_query.expanded_terms);
-
-        // Remove duplicates and empty queries
-        all_queries.sort();
-        all_queries.dedup();
-        all_queries.retain(|q| !q.trim().is_empty());
-
-        // If we have no processed queries, fall back to original
-        if all_queries.is_empty() {
-            all_queries.push(filters.query.clone());
-        }
-
+    if !filters.query.trim().is_empty() && text == TextMode::Subquery {
         // Preferred path: the FTS5 index (filename/pack_name/instrument/
         // user_tags). Prefix-matching per token, synonym variants OR'd.
         // A `%term%` LIKE chain cannot use any index and full-scans the
         // assets table once per variant — measured 30-200x slower than
         // MATCH on a 133k-row library.
-        if let Some(match_expr) = build_fts_match(&all_queries) {
+        if let Some(match_expr) = match_expression(filters) {
             sql.push_str(" AND id IN (SELECT id FROM assets_fts WHERE assets_fts MATCH ?)");
             params.push(Value::Text(match_expr));
         } else {
             // Fallback (query had no indexable tokens, e.g. all punctuation):
             // the original LIKE scan.
+            let (_, bare) = fts_match::split_phrases(&filters.query);
+            let mut all_queries = query_variants(&bare);
+            if all_queries.is_empty() {
+                all_queries.push(filters.query.clone());
+            }
+
+            let mut search_conditions = Vec::new();
             for query in all_queries {
                 search_conditions.push(
                     "(filename LIKE ? OR pack_name LIKE ? OR instrument LIKE ?)".to_string(),
@@ -369,6 +452,31 @@ fn build_where(filters: &AssetFilters) -> (String, Vec<Value>) {
 
     if filters.favorites_only {
         sql.push_str(" AND is_favorite = 1");
+    }
+
+    if !filters.tags.is_empty() {
+        // Labels are plain user tags, so membership is a JSON question, never
+        // an FTS one: `assets_fts` is only written by the indexer's batched
+        // upsert, so a tag applied a moment ago is not in it yet and a MATCH
+        // would answer with stale membership.
+        //
+        // Two things here look redundant and are not. `user_tags IS NOT NULL
+        // AND user_tags != '[]'` is what `idx_assets_tagged` is keyed on, so
+        // dropping it loses the index. And `json_each('')` raises "malformed
+        // JSON", which aborts the whole statement rather than skipping the
+        // row — one bad value anywhere in the table would take the browser
+        // down — while `json_each(NULL)` is harmlessly zero rows, so the
+        // CASE is the guard.
+        let placeholders = vec!["?"; filters.tags.len()].join(",");
+        sql.push_str(&format!(
+            " AND user_tags IS NOT NULL AND user_tags != '[]' AND EXISTS \
+             (SELECT 1 FROM json_each(CASE WHEN json_valid(user_tags) THEN user_tags ELSE '[]' END) \
+             WHERE value IN ({}))",
+            placeholders
+        ));
+        for t in &filters.tags {
+            params.push(Value::Text(t.clone()));
+        }
     }
 
     if let Some(prefix) = filters.path_prefix.as_ref().filter(|p| !p.is_empty()) {
@@ -502,5 +610,128 @@ mod search_expression_tests {
         let expr = match_expr_for("vocal");
         assert!(expr.contains("(vocal*)"), "{expr}");
         assert!(expr.contains("vox*"), "{expr}");
+    }
+
+    #[test]
+    fn a_quoted_phrase_reaches_the_expression_unstarred() {
+        // The star is what makes a prefix match, and a phrase is the one thing
+        // the user asked not to be widened.
+        assert_eq!(match_expr_for("\"vocal chop\""), "(\"vocal chop\")");
+    }
+
+    #[test]
+    fn a_quoted_phrase_does_not_pick_up_synonyms() {
+        // Unquoted, "vocal" also finds vox. Quoted, it must not: asking for
+        // these exact words in this order is the point of the quotes.
+        let expr = match_expr_for("\"vocal\"");
+        assert_eq!(expr, "(\"vocal\")");
+        assert!(!expr.contains("vox"), "{expr}");
+    }
+
+    fn ranked_query(query: &str, filters: AssetFilters) -> AssetQuery {
+        let mut f = filters;
+        f.query = query.to_string();
+        let sort = SortOptions { field: "relevance".into(), direction: "desc".into() };
+        build_search(&f, &sort, 100, 200)
+    }
+
+    #[test]
+    fn the_ranked_path_binds_the_match_expression_first() {
+        // The CTE's placeholder is the first in the statement, so its value
+        // has to be the first param. Getting this wrong binds the BPM into
+        // the MATCH slot and returns the wrong rows without erroring.
+        let q = ranked_query(
+            "kick",
+            AssetFilters { bpm_min: Some(120.0), ..AssetFilters::default() },
+        );
+        assert!(q.sql.starts_with("WITH matches AS (SELECT id, bm25(assets_fts,"), "{}", q.sql);
+        assert_eq!(
+            q.params,
+            vec![
+                Value::Text("(kick*)".into()),
+                Value::Real(120.0),
+                Value::Integer(100),
+                Value::Integer(200),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ranked_path_qualifies_every_ambiguous_column() {
+        // `matches` exposes `id`, so a bare `id` in the projection or the
+        // tiebreaker is an "ambiguous column name" at runtime.
+        let q = ranked_query("kick", AssetFilters::default());
+        assert!(q.sql.contains("SELECT assets.id, path,"), "{}", q.sql);
+        assert!(q.sql.contains("FROM assets JOIN matches ON matches.id = assets.id"), "{}", q.sql);
+        assert!(q.sql.contains("ORDER BY matches.fts_rank ASC, assets.id ASC"), "{}", q.sql);
+        // The MATCH lives in the CTE now; emitting it again would bind twice.
+        assert!(!q.sql.contains("id IN (SELECT id FROM assets_fts"), "{}", q.sql);
+    }
+
+    #[test]
+    fn the_ranked_path_keeps_the_partial_index_predicate_verbatim() {
+        // Every facet index carries `WHERE index_status != 'missing'`; spelled
+        // any other way SQLite re-checks it against all 164k rows.
+        let q = ranked_query("kick", AssetFilters::default());
+        assert!(q.sql.contains(" AND index_status != 'missing'"), "{}", q.sql);
+    }
+
+    #[test]
+    fn a_label_filter_asks_json_each_and_keeps_the_index_predicate() {
+        // The two guards this clause cannot do without: the pair the partial
+        // index is keyed on, and the json_valid wrapper that stops one
+        // malformed row aborting the statement.
+        let f = AssetFilters {
+            tags: vec!["to chop".into(), "warm".into()],
+            ..AssetFilters::default()
+        };
+        let (sql, params) = build_where(&f);
+        assert!(
+            sql.contains(" AND user_tags IS NOT NULL AND user_tags != '[]' "),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(user_tags) \
+                 THEN user_tags ELSE '[]' END) WHERE value IN (?,?))"
+            ),
+            "{sql}"
+        );
+        // Multiple labels OR together, like every other facet here.
+        assert_eq!(
+            params,
+            vec![Value::Text("to chop".into()), Value::Text("warm".into())]
+        );
+        assert!(sql.contains(" AND index_status != 'missing'"), "{sql}");
+    }
+
+    #[test]
+    fn no_labels_means_no_tag_clause() {
+        let (sql, _) = build_where(&AssetFilters::default());
+        assert!(!sql.contains("user_tags"), "{sql}");
+    }
+
+    #[test]
+    fn a_relevance_sort_with_no_query_falls_back_to_last_played() {
+        // Reachable through a persisted sort or an in-flight clear. Ranking by
+        // a MATCH that does not exist has to degrade, not produce nonsense.
+        let sort = SortOptions { field: "relevance".into(), direction: "desc".into() };
+        let q = build_search(&AssetFilters::default(), &sort, 100, 0);
+        assert!(!q.sql.contains("matches"), "{}", q.sql);
+        assert!(q.sql.contains("ORDER BY last_played DESC, id ASC"), "{}", q.sql);
+    }
+
+    #[test]
+    fn counts_and_ranked_rows_agree_on_the_expression() {
+        // build_count keeps the subquery form, so the two shapes only line up
+        // while both derive the expression from the same helper.
+        let f = AssetFilters {
+            query: "\"vocal chop\" dark".to_string(),
+            ..AssetFilters::default()
+        };
+        let count = build_count(&f);
+        let sort = SortOptions { field: "relevance".into(), direction: "desc".into() };
+        let search = build_search(&f, &sort, 100, 0);
+        assert_eq!(count.params.first(), search.params.first());
     }
 }

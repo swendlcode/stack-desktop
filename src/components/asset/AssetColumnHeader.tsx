@@ -3,6 +3,10 @@
  * (samples/midi keep waveform/time/key/bpm; presets show only Plugin; projects
  * show DAW + Date) are driven by the `viewType` prop. Right-click opens a menu
  * that toggles column visibility and row density (persisted in Settings).
+ *
+ * This is also the only place a column can be resized: the handles live on the
+ * header cells and write CSS custom properties that the rows read, so a drag
+ * never touches a row's props. See `utils/columnWidths.ts`.
  */
 import { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -10,6 +14,9 @@ import { useSelectionStore } from '../../stores/selectionStore';
 import { useColumnPrefs } from '../../hooks/useColumnPrefs';
 import { Checkbox } from '../ui/Checkbox';
 import { ContextMenu } from '../ui/ContextMenu';
+import { ColumnResizeHandle } from './ColumnResizeHandle';
+import { buildColumnMenu } from './assetColumnMenu';
+import { cellWidthStyle, nameCellStyle } from '../../utils/columnWidths';
 
 export type AssetViewType = 'sample' | 'midi' | 'preset' | 'project' | 'favorites';
 
@@ -57,8 +64,6 @@ export function AssetColumnHeader({
     }
   };
 
-  const mark = (on: boolean) => (on ? '\u2713  ' : '\u2007\u2007 ');
-
   return (
     <div
       // Pinned over the top of the scrolled list, so it hides whatever is
@@ -66,13 +71,16 @@ export function AssetColumnHeader({
       // view is covered before deciding a row is on screen — without it, a
       // row scrolled "to the top" lands underneath this bar.
       data-sticky-overlay=""
+      // The handles measure the band through this attribute to work out how
+      // much room the waveform can still give up.
+      data-column-header=""
       className="sticky top-0 z-10 flex shrink-0 items-center border-b border-gray-700 bg-gray-900 px-2 sm:px-3"
       style={{ height: 32 }}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenu({ x: e.clientX, y: e.clientY });
       }}
-      title="Right-click to choose columns"
+      title="Drag an edge to resize, right-click to choose columns"
     >
       {/* ── CHECKBOX: select-all ── */}
       <div
@@ -87,36 +95,54 @@ export function AssetColumnHeader({
       </div>
 
       {/* ── LEFT: Filename ── */}
-      <div className="flex min-w-[120px] flex-[0.85] items-center sm:min-w-[200px]">
+      <div
+        className="relative flex min-w-[120px] items-center sm:min-w-[200px]"
+        style={nameCellStyle}
+      >
         {/* Spacer for artwork + play + gaps — must track AssetRow's geometry */}
         <div style={{ width: compact ? 28 + 24 + 20 : 42 + 32 + 20 }} className="shrink-0" />
         <span className={LABEL_CLS}>Filename</span>
+        <ColumnResizeHandle col="name" />
       </div>
 
       {/* ── CENTRE: type-specific columns ── */}
-      <div className="flex min-w-0 flex-[1.15] items-center justify-center gap-1 px-1 max-sm:flex-none sm:gap-3 sm:px-4">
+      <div
+        // The centre absorbs whatever Filename takes, so this is where the
+        // handle looks for the room left to give.
+        data-column-absorb=""
+        className="flex min-w-0 flex-[1.15] items-center justify-center gap-1 px-1 max-sm:flex-none sm:gap-3 sm:px-4"
+      >
         {(viewType === 'sample' || viewType === 'midi' || viewType === 'favorites') && (
           <>
             {showWaveform && (
-              <div className="hidden lg:flex flex-1 min-w-0 overflow-hidden items-center justify-center">
+              <div
+                data-column-wave=""
+                className="hidden lg:flex flex-1 min-w-0 overflow-hidden items-center justify-center"
+              >
                 <span className={LABEL_CLS}>
                   {viewType === 'midi' ? 'MIDI' : viewType === 'favorites' ? 'Preview' : 'Waveform'}
                 </span>
               </div>
             )}
             {showTimeBadge && (
-              <div className="hidden shrink-0 text-right sm:block" style={{ minWidth: '40px' }}>
+              <div
+                className="relative hidden shrink-0 text-right sm:block"
+                style={cellWidthStyle('time')}
+              >
                 <span className={MONO_CLS}>Time</span>
+                <ColumnResizeHandle col="time" />
               </div>
             )}
             {showKeyBadge && (
-              <div className="shrink-0 text-center" style={{ minWidth: '50px' }}>
+              <div className="relative shrink-0 text-center" style={cellWidthStyle('key')}>
                 <span className={MONO_CLS}>Key</span>
+                <ColumnResizeHandle col="key" />
               </div>
             )}
             {showBpmBadge && (
-              <div className="shrink-0 text-center" style={{ minWidth: '45px' }}>
+              <div className="relative shrink-0 text-center" style={cellWidthStyle('bpm')}>
                 <span className={MONO_CLS}>BPM</span>
+                <ColumnResizeHandle col="bpm" />
               </div>
             )}
           </>
@@ -133,8 +159,9 @@ export function AssetColumnHeader({
             <div className="flex flex-1 items-center justify-center">
               <span className={LABEL_CLS}>DAW</span>
             </div>
-            <div className="shrink-0 text-right" style={{ minWidth: '90px' }}>
+            <div className="relative shrink-0 text-right" style={cellWidthStyle('date')}>
               <span className={MONO_CLS}>Date</span>
+              <ColumnResizeHandle col="date" />
             </div>
           </>
         )}
@@ -142,8 +169,9 @@ export function AssetColumnHeader({
 
       {/* ── FOLDER: optional path column ── */}
       {showFolderColumn && (
-        <div className="hidden shrink-0 xl:block" style={{ width: 160 }}>
+        <div className="relative hidden shrink-0 xl:block" style={cellWidthStyle('folder')}>
           <span className={LABEL_CLS}>Folder</span>
+          <ColumnResizeHandle col="folder" />
         </div>
       )}
 
@@ -155,15 +183,7 @@ export function AssetColumnHeader({
           x={menu.x}
           y={menu.y}
           onClose={() => setMenu(null)}
-          items={[
-            { label: `${mark(settings.showWaveform)}Waveform`, onSelect: () => toggle('showWaveform') },
-            { label: `${mark(settings.showTimeBadge)}Time`, onSelect: () => toggle('showTimeBadge') },
-            { label: `${mark(settings.showKeyBadge)}Key`, onSelect: () => toggle('showKeyBadge') },
-            { label: `${mark(settings.showBpmBadge)}BPM`, onSelect: () => toggle('showBpmBadge') },
-            { label: `${mark(settings.showFolderColumn)}Folder`, onSelect: () => toggle('showFolderColumn') },
-            { label: '—', onSelect: () => {} },
-            { label: `${mark(settings.compactList)}Compact rows`, onSelect: () => toggle('compactList') },
-          ]}
+          items={buildColumnMenu(settings, toggle)}
         />
       )}
     </div>

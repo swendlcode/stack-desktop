@@ -39,6 +39,10 @@ import { useSelectionStore } from "../../stores/selectionStore";
 import { useStackDropZoneStore } from "../../stores/stackDropZoneStore";
 import { audioEngine } from "../../services/audioEngine";
 import { isScrollingNow } from "../../hooks/useScrollActivity";
+import { cellWidthStyle, nameCellStyle } from "../../utils/columnWidths";
+import { useAssetLabels } from "../../hooks/useAssetLabels";
+import { LabelDots } from "./LabelDots";
+import { LabelCreateModal } from "./LabelCreateModal";
 import type { MidiMeta, MidiNote, ProjectMeta } from "../../types";
 
 type ViewType = "sample" | "midi" | "preset" | "project" | "favorites";
@@ -107,6 +111,8 @@ export const AssetRow = memo(function AssetRow({
   const duration = usePlayerStore((s) => (isActive ? s.duration : 0));
 
   const qc = useQueryClient();
+  const { labels, applied: appliedLabels, toggle: toggleLabel } = useAssetLabels(asset);
+  const [labelModalOpen, setLabelModalOpen] = useState(false);
   const setPathPrefix = useFilterStore((s) => s.setPathPrefix);
   const setActivePage = useUiStore((s) => s.setActivePage);
   const isDetailOpenForRow = useUiStore((s) => s.detailAssetId === asset.id);
@@ -415,8 +421,24 @@ export const AssetRow = memo(function AssetRow({
       onSelect: () => onOpenDetail?.(asset),
       disabled: !onOpenDetail,
     },
+    // ── Labels ──
+    { label: "—", disabled: true, onSelect: () => {} },
+    ...labels.map((l) => ({
+      label: l.name,
+      swatch: l.color,
+      checked: appliedLabels.some((a) => a.name === l.name),
+      onSelect: () => {
+        toggleLabel(l.name).catch(() => {});
+      },
+    })),
+    {
+      label: "New label\u2026",
+      onSelect: () => setLabelModalOpen(true),
+    },
+  // `asset.userTags` is in here because the ticks are read from it: without
+  // it the menu keeps showing the state from before the optimistic patch.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [asset.id, asset.isFavorite, asset.path, asset.type, isActive, isActivePlaying, isMultiSelected, packRoot, onOpenDetail]);
+  ], [asset.id, asset.isFavorite, asset.path, asset.type, asset.userTags, isActive, isActivePlaying, isMultiSelected, packRoot, onOpenDetail, labels, appliedLabels, toggleLabel]);
 
   const openMenuAt = (x: number, y: number) => {
     setMenu({ x, y });
@@ -532,7 +554,10 @@ export const AssetRow = memo(function AssetRow({
 
       {/* ══ LEFT: Artwork · Play · Filename/Category ══ */}
       <div
-        className="flex min-w-[120px] flex-[0.85] items-center gap-2 sm:min-w-[200px] sm:gap-3"
+        // Width comes from a custom property the header's resize handle
+        // writes, so a drag restyles this cell without re-rendering the row.
+        className="flex min-w-[120px] items-center gap-2 sm:min-w-[200px] sm:gap-3"
+        style={nameCellStyle}
       >
         {/* Artwork — clean, no overlay */}
         <button
@@ -623,8 +648,11 @@ export const AssetRow = memo(function AssetRow({
             {displayName}
           </button>
           {!compact && (
-            <div className="truncate text-xs capitalize leading-tight text-gray-500 mt-0.5">
-              {categoryLabel}
+            <div className="mt-0.5 flex items-center gap-1.5 leading-tight">
+              <span className="truncate text-xs capitalize text-gray-500">
+                {categoryLabel}
+              </span>
+              <LabelDots labels={appliedLabels} />
             </div>
           )}
         </div>
@@ -651,7 +679,7 @@ export const AssetRow = memo(function AssetRow({
             </div>
             <div
               className="mono shrink-0 text-right text-xs sm:text-sm text-gray-500"
-              style={{ minWidth: "90px" }}
+              style={cellWidthStyle("date")}
             >
               {formatProjectDate(asset.updatedAt)}
             </div>
@@ -688,7 +716,7 @@ export const AssetRow = memo(function AssetRow({
             {showTimeBadge && (
               <div
                 className="mono hidden shrink-0 text-right text-xs text-gray-500 sm:block sm:text-sm"
-                style={{ minWidth: "40px" }}
+                style={cellWidthStyle("time")}
               >
                 {formatDuration(asset.durationMs)}
               </div>
@@ -697,7 +725,7 @@ export const AssetRow = memo(function AssetRow({
             {showKeyBadge && (
               <div
                 className="mono shrink-0 text-center text-xs sm:text-sm"
-                style={{ minWidth: "50px" }}
+                style={cellWidthStyle("key")}
               >
                 {asset.keyNote ? (
                   <span className="text-stack-white font-medium">
@@ -712,7 +740,7 @@ export const AssetRow = memo(function AssetRow({
             {showBpmBadge && (
               <div
                 className="mono shrink-0 text-center text-xs sm:text-sm"
-                style={{ minWidth: "45px" }}
+                style={cellWidthStyle("bpm")}
               >
                 {asset.bpm != null ? (
                   <span className="text-stack-white font-medium">
@@ -735,7 +763,7 @@ export const AssetRow = memo(function AssetRow({
             goToFolder();
           }}
           className="mono hidden shrink-0 truncate text-left text-[11px] text-gray-500 transition-colors hover:text-stack-white xl:block"
-          style={{ width: 160 }}
+          style={cellWidthStyle("folder")}
           title={asset.path}
         >
           {folderLabel}
@@ -791,6 +819,15 @@ export const AssetRow = memo(function AssetRow({
           items={menuItems}
           onClose={() => setMenu(null)}
           trigger={menuButtonRef}
+        />
+      )}
+
+      {labelModalOpen && (
+        <LabelCreateModal
+          onCreated={(name) => {
+            toggleLabel(name).catch(() => {});
+          }}
+          onClose={() => setLabelModalOpen(false)}
         />
       )}
     </div>

@@ -64,6 +64,16 @@ export const assetService = {
     return invoke('remove_tag', { id, tag });
   },
 
+  /** Rename a tag on every asset carrying it. Returns the number of rows touched. */
+  renameTagEverywhere(oldTag: string, newTag: string): Promise<number> {
+    return invoke('rename_tag_everywhere', { oldTag, newTag });
+  },
+
+  /** Strip a tag from every asset carrying it. Returns the number of rows touched. */
+  removeTagEverywhere(tag: string): Promise<number> {
+    return invoke('remove_tag_everywhere', { tag });
+  },
+
   incrementPlayCount(id: string): Promise<void> {
     return invoke('increment_play_count', { id });
   },
