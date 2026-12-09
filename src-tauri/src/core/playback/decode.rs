@@ -26,6 +26,44 @@ use crate::error::{Result, StackError};
 /// How many frames the resampler works on at a time.
 const RESAMPLE_CHUNK: usize = 1024;
 
+/// What the decoded buffer is for, which decides how much the rate conversion
+/// is allowed to cost.
+///
+/// The two are not interchangeable and the difference is measurable. The sinc
+/// resampler below runs at roughly **6.8ms per second of audio** at mastering
+/// settings, synchronously, on the critical path of every cache miss — and it
+/// fires for most of a real library, because ~85% of samples are 44.1kHz
+/// while every output device this app has seen runs at 48kHz. That is the
+/// whole of the "clicking a sample sometimes has a delay" report: a one-shot
+/// costs 7ms and nobody notices, a two-minute stem costs three quarters of a
+/// second and everybody does. It was invisible because this module had no
+/// instrumentation at all.
+///
+/// `Preview` is for auditioning, where the output is speakers and the next
+/// click is already coming. `Master` is for a buffer that becomes a file
+/// somebody keeps — `editor.rs` exports from the buffer it loaded, so that
+/// one cannot be cheapened without cheapening the WAV dragged into a DAW.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    Preview,
+    Master,
+}
+
+impl Quality {
+    /// Window length and oversampling for `SincInterpolationParameters`.
+    ///
+    /// Cost is dominated by `sinc_len`, so Preview is ~8x cheaper: a 15s loop
+    /// goes from ~102ms to ~13ms, a two-minute stem from ~791ms to ~100ms.
+    /// At 44.1k -> 48k, a 64-tap Blackman-Harris window is already past the
+    /// point where the difference is audible on a monitoring path.
+    fn sinc(self) -> (usize, usize) {
+        match self {
+            Quality::Preview => (64, 128),
+            Quality::Master => (256, 256),
+        }
+    }
+}
+
 /// A decoded sample: interleaved f32, at a known rate and channel count.
 #[derive(Debug)]
 pub struct Samples {
@@ -55,7 +93,8 @@ impl Samples {
 
 /// Decode `path` and deliver it at `target_rate`, ready to copy into the
 /// output buffer without further work on the audio thread.
-pub fn decode(path: &Path, target_rate: u32) -> Result<Arc<Samples>> {
+pub fn decode(path: &Path, target_rate: u32, quality: Quality) -> Result<Arc<Samples>> {
+    let started = std::time::Instant::now();
     let file = std::fs::File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -133,11 +172,29 @@ pub fn decode(path: &Path, target_rate: u32) -> Result<Arc<Samples>> {
         return Err(StackError::Other("decoded to nothing".into()));
     }
 
+    let decoded_at = started.elapsed();
     let data = if source_rate == target_rate {
         interleaved
     } else {
-        resample(&interleaved, channels, source_rate, target_rate)?
+        resample(&interleaved, channels, source_rate, target_rate, quality)?
     };
+    let total = started.elapsed();
+
+    // The one number that explains a slow audition. Without it this cost had
+    // to be established by building a benchmark outside the app — the same
+    // mistake as the audio thread's warnings before 1.0.34: work that runs on
+    // every machine and leaves no record anywhere.
+    tracing::debug!(
+        "decode: {:.1}ms ({:.1}ms decode + {:.1}ms resample {}->{}Hz {:?}) {} frames, {}",
+        total.as_secs_f64() * 1000.0,
+        decoded_at.as_secs_f64() * 1000.0,
+        (total - decoded_at).as_secs_f64() * 1000.0,
+        source_rate,
+        target_rate,
+        quality,
+        data.len() / channels.max(1),
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
 
     Ok(Arc::new(Samples {
         data,
@@ -152,8 +209,15 @@ pub fn decode(path: &Path, target_rate: u32) -> Result<Arc<Samples>> {
 /// a 44.1k loop against a 48k device is the common case in this library, and
 /// linear interpolation on the realtime thread is where the aliasing nobody
 /// can quite describe comes from. A windowed sinc, run once at decode time
-/// and cached, costs nothing per play.
-fn resample(data: &[f32], channels: usize, from: u32, to: u32) -> Result<Vec<f32>> {
+/// and cached, costs nothing per play — but it is emphatically not free on
+/// the play that decodes it, which is what `Quality` exists to bound.
+fn resample(
+    data: &[f32],
+    channels: usize,
+    from: u32,
+    to: u32,
+    quality: Quality,
+) -> Result<Vec<f32>> {
     let frames = data.len() / channels;
     if frames == 0 {
         return Ok(Vec::new());
@@ -168,11 +232,12 @@ fn resample(data: &[f32], channels: usize, from: u32, to: u32) -> Result<Vec<f32
     }
 
     let ratio = f64::from(to) / f64::from(from);
+    let (sinc_len, oversampling_factor) = quality.sinc();
     let params = SincInterpolationParameters {
-        sinc_len: 256,
+        sinc_len,
         f_cutoff: 0.95,
         interpolation: SincInterpolationType::Linear,
-        oversampling_factor: 256,
+        oversampling_factor,
         window: WindowFunction::BlackmanHarris2,
     };
     let mut resampler = SincFixedIn::<f32>::new(ratio, 2.0, params, RESAMPLE_CHUNK, channels)
@@ -256,7 +321,7 @@ mod tests {
     fn decodes_at_native_rate_without_touching_the_samples() {
         let dir = tmpdir("native");
         let path = sine_wav(&dir, 48_000, 0.5, 2);
-        let out = decode(&path, 48_000).expect("decode");
+        let out = decode(&path, 48_000, Quality::Preview).expect("decode");
         assert_eq!(out.rate, 48_000);
         assert_eq!(out.channels, 2);
         // No resampler in the path, so the frame count is exact.
@@ -268,7 +333,7 @@ mod tests {
     fn resamples_44k_to_the_device_rate() {
         let dir = tmpdir("resample");
         let path = sine_wav(&dir, 44_100, 1.0, 2);
-        let out = decode(&path, 48_000).expect("decode");
+        let out = decode(&path, 48_000, Quality::Preview).expect("decode");
         assert_eq!(out.rate, 48_000);
         assert_eq!(out.channels, 2);
         // A windowed sinc has latency, so the length lands near the ideal
@@ -289,7 +354,7 @@ mod tests {
     fn mono_stays_mono_and_reports_one_channel() {
         let dir = tmpdir("mono");
         let path = sine_wav(&dir, 48_000, 0.25, 1);
-        let out = decode(&path, 48_000).expect("decode");
+        let out = decode(&path, 48_000, Quality::Preview).expect("decode");
         assert_eq!(out.channels, 1);
         assert_eq!(out.frames(), 12_000);
     }
@@ -299,6 +364,55 @@ mod tests {
         let dir = tmpdir("garbage");
         let path = dir.join("not-audio.wav");
         std::fs::write(&path, vec![0u8; 8192]).expect("write");
-        assert!(decode(&path, 48_000).is_err());
+        assert!(decode(&path, 48_000, Quality::Preview).is_err());
+    }
+
+    /// Preview and Master must agree on everything except how long they took.
+    /// A cheaper window may not change the length, the rate or the channel
+    /// count — if it does, the two are not interchangeable and the cache is
+    /// handing the editor a different buffer than it thinks.
+    #[test]
+    fn preview_and_master_agree_on_shape() {
+        let dir = tmpdir("quality-shape");
+        let path = sine_wav(&dir, 44_100, 1.0, 2);
+
+        let preview = decode(&path, 48_000, Quality::Preview).expect("preview");
+        let master = decode(&path, 48_000, Quality::Master).expect("master");
+
+        assert_eq!(preview.rate, 48_000);
+        assert_eq!(master.rate, 48_000);
+        assert_eq!(preview.channels, master.channels);
+        // Window length changes the resampler's edge handling by a few frames;
+        // anything beyond that is a different signal, not a cheaper one.
+        let diff = preview.frames().abs_diff(master.frames());
+        assert!(
+            diff <= 256,
+            "frame counts diverge: preview {} vs master {}",
+            preview.frames(),
+            master.frames()
+        );
+    }
+
+    /// Not an assertion, a measurement. `cargo test -- --ignored --nocapture
+    /// resample_cost` prints what the rate conversion costs per second of
+    /// audio at each setting, which is the number that decides whether an
+    /// audition feels instant. Ignored because wall time is not a contract.
+    #[test]
+    #[ignore]
+    fn resample_cost() {
+        let dir = tmpdir("quality-cost");
+        let path = sine_wav(&dir, 44_100, 10.0, 2);
+        for quality in [Quality::Master, Quality::Preview] {
+            let t = std::time::Instant::now();
+            let out = decode(&path, 48_000, quality).expect("decode");
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "{:?}: {:.1}ms for {:.1}s of audio ({:.2} ms per audio-second)",
+                quality,
+                ms,
+                out.duration_secs(),
+                ms / out.duration_secs()
+            );
+        }
     }
 }

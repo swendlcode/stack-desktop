@@ -8,12 +8,23 @@ export type UpdateStage = 'idle' | 'available' | 'downloading' | 'ready' | 'erro
 interface UpdateState {
   stage: UpdateStage;
   version: string | null;
+  /** The version running right now, so the modal can show the step. */
+  currentVersion: string | null;
+  /** Release notes from the signed manifest — what changelog.json generated. */
+  notes: string | null;
   /** 0–1 while downloading, null when the total size is unknown. */
   progress: number | null;
   error: string | null;
 }
 
-const INITIAL: UpdateState = { stage: 'idle', version: null, progress: null, error: null };
+const INITIAL: UpdateState = {
+  stage: 'idle',
+  version: null,
+  currentVersion: null,
+  notes: null,
+  progress: null,
+  error: null,
+};
 
 /**
  * In-app updates. Checks the signed manifest on the latest GitHub release,
@@ -31,7 +42,14 @@ export function useAppUpdate() {
       .then((found) => {
         if (cancelled || !found) return;
         setUpdate(found);
-        setState({ stage: 'available', version: found.version, progress: null, error: null });
+        setState({
+          stage: 'available',
+          version: found.version,
+          currentVersion: found.currentVersion ?? null,
+          notes: found.body?.trim() || null,
+          progress: null,
+          error: null,
+        });
       })
       // No network, no release yet, or an unsigned build — stay quiet either way.
       .catch(() => {});

@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Setting2, Sun, Moon, HamburgerMenu } from '../ui/icons';
 import { FolderPicker } from '../library/FolderPicker';
 import { UpdateBadge } from './UpdateBadge';
+import { NowPlayingChip } from './NowPlayingChip';
 import { SmartSearch } from '../browser/SmartSearch';
 import { useSearch } from '../../hooks/useSearch';
 import { settingsService } from '../../services/settingsService';
@@ -64,8 +65,9 @@ export function TitleBar() {
 
       {/* Foreground content sits above drag layer.
           Below `md` this cell carries the drawer toggle; at `md` and up it
-          collapses back to the empty spacer that centres the search box. */}
-      <div className="pointer-events-none z-10 flex h-full shrink-0 items-center">
+          carries the now-playing drag handle. Either way it is the left
+          column of the grid that centres the search box. */}
+      <div className="pointer-events-none z-10 flex h-full min-w-0 shrink-0 items-center gap-2">
         <button
           onClick={toggleMobileNav}
           className="no-drag pointer-events-auto flex h-10 w-10 items-center justify-center rounded-lg text-gray-300 transition-colors hover:bg-gray-800 hover:text-stack-white md:hidden"
@@ -73,6 +75,9 @@ export function TitleBar() {
         >
           <HamburgerMenu size={20} color="currentColor" variant="Linear" />
         </button>
+        {/* Always-reachable drag handle for the current sample. Hidden below
+            `md`, where this cell is the drawer toggle and there is no room. */}
+        <NowPlayingChip />
       </div>
 
       {/* Search — fills the row on phones, centred on desktop */}

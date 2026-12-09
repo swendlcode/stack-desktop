@@ -24,7 +24,7 @@ use crossbeam_channel::Sender;
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use super::decode::{decode, Samples};
+use super::decode::{decode, Quality, Samples};
 use super::filter::Biquad;
 use super::output::{Cmd, EditorParams, Shared};
 use crate::error::{Result, StackError};
@@ -212,7 +212,11 @@ impl Editor {
                 return Ok(self.state());
             }
         }
-        let samples = decode(path, device_rate)?;
+        // Master, not Preview: `export` below renders from this very buffer,
+        // so a cheaper rate conversion here would land in the WAV the user
+        // drags into a DAW. The editor is the one path where the decode is
+        // not just monitoring.
+        let samples = decode(path, device_rate, Quality::Master)?;
         let duration = samples.duration_secs();
         self.send(Cmd::Stop)?;
         let mut inner = self.inner.lock();

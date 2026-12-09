@@ -529,7 +529,7 @@ export const AssetRow = memo(function AssetRow({
         // audio decoder is a whole-file read that always ends in
         // `EncodingError` — five of them in the recorded log, one per hover.
         if (asset.type === "sample" && !isScrollingNow())
-          audioEngine.prefetch(asset.path);
+          audioEngine.prefetch(asset.path, asset.durationMs);
       }}
       onContextMenu={(e) => {
         e.preventDefault();

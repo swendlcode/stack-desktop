@@ -78,6 +78,9 @@ export class BackendEngine {
   private requestedPath: string | null = null;
   private requestedAt = 0;
   private answered = false;
+  // Last playhead the backend actually reported, in seconds. Reset per
+  // request so a previous sample's progress cannot vouch for this one.
+  private observedPosition = 0;
   private silenceTimer: number | null = null;
   private lastDumpAt = 0;
 
@@ -113,6 +116,12 @@ export class BackendEngine {
         // Without this the editor's position moved the browser's transport
         // and reported the editor's duration as the current sample's.
         if (payload.editor) return;
+        // The backend's own frame counter — the only playhead reading in this
+        // engine that is observed rather than interpolated. `currentTime`
+        // extrapolates from wall time and so advances whether or not a sound
+        // is being made, which is exactly why the silence watchdog cannot use
+        // it.
+        this.observedPosition = payload.positionSec;
         this.mark = { position: payload.positionSec, at: performance.now() };
         this.duration = payload.durationSec;
         this.playing = payload.playing;
@@ -131,6 +140,26 @@ export class BackendEngine {
     });
 
     void this.refreshDevice();
+  }
+
+  /** Take the device fields off any state the backend just handed us. */
+  private adoptDevice(state: BackendState): void {
+    const changed =
+      this.device.name !== state.deviceName ||
+      this.device.rate !== state.deviceRate ||
+      this.device.failed !== state.deviceFailed;
+    this.device = {
+      name: state.deviceName,
+      rate: state.deviceRate,
+      failed: state.deviceFailed,
+    };
+    if (changed) {
+      alog('backend:device', {
+        device: state.deviceName,
+        rate: state.deviceRate,
+        failed: state.deviceFailed,
+      });
+    }
   }
 
   private async refreshDevice(): Promise<void> {
@@ -223,6 +252,14 @@ export class BackendEngine {
       .then((state) => {
         this.duration = state.durationSec;
         this.onDuration?.(state.durationSec);
+        // Every reply carries the device, so the snapshot costs nothing to
+        // keep current. It used to be taken once at `bind()` and never
+        // again — nothing outside this class calls `refreshDevice` — so
+        // `isOutputLive()` answered with whatever had been true at launch
+        // while the Rust device thread flipped `device_failed` underneath
+        // it. A device lost mid-session left the guard in `playBuffer`
+        // permanently disarmed.
+        this.adoptDevice(state);
         this.noteAudible(path, 'sync');
       })
       .catch((err) => {
@@ -232,9 +269,22 @@ export class BackendEngine {
         // called: that hook routes to the element, which refuses and hands
         // the sample back here. Eighty round trips in two hundred
         // milliseconds on one corrupt file, which is how this was found.
+        //
+        // Only a verdict about the *file* is permanent. The backend also
+        // fails a play when the output device is mid-rebuild or missing, and
+        // blacklisting on that refused a perfectly good sample for the rest
+        // of the session because the user happened to click while their
+        // headphones were connecting. The path is retried next time; the
+        // device is the thing that was broken, not the file.
+        const text = String(err);
+        const isFileVerdict =
+          text.includes('cannot be decoded') ||
+          text.includes('no suitable format reader') ||
+          text.includes('decoded to nothing') ||
+          text.includes('no decodable audio track');
         if (!this.failed.has(path)) {
-          this.failed.add(path);
-          alog('backend:play-failed', { path, error: String(err) });
+          if (isFileVerdict) this.failed.add(path);
+          alog('backend:play-failed', { path, error: text, permanent: isFileVerdict });
           this.dumpLog('play failed');
         }
       });
@@ -326,7 +376,21 @@ export class BackendEngine {
 
   // ─── Decoding ahead ────────────────────────────────────────────────────
 
-  prefetch(path: string): void {
+  /**
+   * Warm one file.
+   *
+   * `durationMs` is optional and means "this is speculative, judge it" — the
+   * hover path passes it, a deliberate warm of something the user already
+   * selected does not. Without it this was the one decode path in the app
+   * with no length limit at all, while `prefetchAround` right below has had
+   * `PREFETCH_MAX_SECONDS` since it was written. Dragging the pointer down a
+   * folder to reach a sample fired a whole-file decode of every row it
+   * crossed, multi-minute stems included, competing with the click the user
+   * was on their way to make. That is the failure the comment under
+   * `prefetchAround` describes as already solved; this path never learned it.
+   */
+  prefetch(path: string, durationMs?: number | null): void {
+    if (durationMs != null && durationMs > PREFETCH_MAX_SECONDS * 1000) return;
     void invoke('audio_prefetch', { paths: [path] }).catch(() => {});
   }
 
@@ -424,24 +488,51 @@ export class BackendEngine {
     this.requestedPath = path;
     this.requestedAt = performance.now();
     this.answered = false;
+    this.observedPosition = 0;
     alog('start:queued', { path });
     if (this.silenceTimer !== null) clearTimeout(this.silenceTimer);
     // Silence is the one outcome that reports itself nowhere. Every other
     // one ends in a `then` or a `catch`; a click that simply makes no sound
     // reaches neither, so the report "nothing played" arrives with no
     // evidence and cannot be answered. Give it some.
+    //
+    // The test is the playhead, not the promise. Arming this on command
+    // acceptance disarmed it for the exact case it was written for: the
+    // backend resolves `audio_play` as soon as the decoded buffer is on the
+    // command queue, so "accepted" was always true long before anything
+    // reached a speaker, and `start:silent` could never fire. A voice that
+    // is really sounding moves `positionSec`; one that was accepted into a
+    // dead mixer does not.
     this.silenceTimer = window.setTimeout(() => {
       this.silenceTimer = null;
-      if (this.answered || this.requestedPath !== path) return;
-      alog('start:silent', { path, ms: Math.round(performance.now() - this.requestedAt) });
+      if (this.requestedPath !== path) return;
+      const moved = this.observedPosition > 0;
+      if (this.answered && moved) return;
+      alog('start:silent', {
+        path,
+        ms: Math.round(performance.now() - this.requestedAt),
+        accepted: this.answered,
+        position: this.observedPosition,
+      });
       this.dumpLog('no sound');
     }, NO_SOUND_MS);
   }
 
+  /**
+   * The backend took the command. Not the same as sound, and the name used
+   * to say otherwise.
+   *
+   * `audio_play` resolves once the buffer is queued for the audio callback.
+   * The callback drains it on its next pass, the mixer fades it in over
+   * `FADE_MS`, and only then does anything leave the device — none of which
+   * this can see. The `ms` is still worth having: it covers IPC plus the
+   * whole decode and resample, so it is the number that goes up when a
+   * cache miss is slow. It just never meant "audible".
+   */
   noteAudible(path: string, via: 'sync' | 'async' | 'element'): void {
     if (this.requestedPath === path) this.answered = true;
     const ms = this.requestedPath === path ? Math.round(performance.now() - this.requestedAt) : -1;
-    alog('start:audible', { path, via, ms });
+    alog('start:accepted', { path, via, ms });
   }
 
   /**

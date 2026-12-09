@@ -1,4 +1,15 @@
 {
+  "1.0.36": {
+    "date": "2026-12-09",
+    "title": "Samples play sooner",
+    "summary": "The wait between pressing a sample and hearing it is down to about a third of what it was, and what you are hearing can be dragged out from the top bar.",
+    "highlights": [
+      "Samples start playing sooner. The longer the sample, the bigger the difference.",
+      "Drag what you are hearing into your DAW from the top bar, wherever you have scrolled to.",
+      "Steadier sound when the output device changes.",
+      "Update notices open in a window with the release notes, instead of a button that could wrap."
+    ]
+  },
   "1.0.35": {
     "date": "2026-12-07",
     "title": "Relevance, labels and column widths",

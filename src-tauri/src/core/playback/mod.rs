@@ -25,13 +25,14 @@ mod filter;
 mod output;
 mod synth;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
 
 use crate::error::{Result, StackError};
@@ -46,7 +47,17 @@ const CMD_QUEUE: usize = 64;
 /// Finished buffers waiting to be freed off the realtime thread.
 const GARBAGE_QUEUE: usize = 64;
 /// How long `play` will wait for the device to come up from cold.
-const DEVICE_WAIT: Duration = Duration::from_millis(1500);
+///
+/// Sized from measurement, not taste: rebuilding onto AirPods or a USB
+/// interface took up to 2.6s in a real log, and the old 1500ms ceiling meant
+/// a click during one of those returned "no audio output device" for a device
+/// that was simply still opening. A hard failure does not wait this out —
+/// `device_rate` returns as soon as the device thread reports one.
+const DEVICE_WAIT: Duration = Duration::from_millis(3500);
+/// How long a second caller waits for an in-flight decode of the same file
+/// before giving up and decoding it itself. A ceiling, not an expectation:
+/// the longest decode measured on a real library is a few hundred ms.
+const DECODE_WAIT: Duration = Duration::from_secs(10);
 
 /// Everything the frontend needs to draw the transport.
 #[derive(Debug, Clone, Serialize)]
@@ -75,6 +86,18 @@ pub struct Player {
     cache: Mutex<Cache>,
     generation: AtomicU64,
     current: Mutex<Option<(PathBuf, f64)>>,
+    /// Paths being decoded right now, so the same file is never decoded twice
+    /// at once.
+    ///
+    /// `samples_for` releases the cache lock before decoding, which is right
+    /// for throughput and is also what made the duplicate possible: every
+    /// arrow press calls `playBuffer(path)` and then `prefetchAround(...)`
+    /// whose list starts at the same index, so two `spawn_blocking` tasks
+    /// reached `decode` for one file, both missed the cache because neither
+    /// had inserted yet, and both paid the full decode and resample. One of
+    /// the two was pure waste, and it was competing with the click.
+    inflight: Mutex<HashSet<PathBuf>>,
+    inflight_done: Condvar,
     /// The sample editor shares this output, and only one of them sounds at
     /// a time — opening the editor pauses the browser's playback anyway.
     editor: Editor,
@@ -102,6 +125,8 @@ impl Player {
             cache: Mutex::new(Cache::new()),
             generation: AtomicU64::new(0),
             current: Mutex::new(None),
+            inflight: Mutex::new(HashSet::new()),
+            inflight_done: Condvar::new(),
         })
     }
 
@@ -114,13 +139,18 @@ impl Player {
         self.device_rate()
     }
 
-    /// The device's rate, waiting briefly for the stream to come up cold.
+    /// The device's rate, waiting for the stream to come up or be rebuilt.
     fn device_rate(&self) -> Result<u32> {
         let deadline = Instant::now() + DEVICE_WAIT;
         loop {
             let rate = self.shared.device_rate.load(Ordering::Acquire);
             if rate > 0 {
                 return Ok(rate);
+            }
+            // A device the host refused to open is not going to appear by
+            // waiting; only a rebuild in progress is worth the window.
+            if self.shared.device_failed.load(Ordering::Acquire) {
+                return Err(StackError::Other("no audio output device".into()));
             }
             if Instant::now() >= deadline {
                 return Err(StackError::Other("no audio output device".into()));
@@ -132,29 +162,44 @@ impl Player {
     /// Decode if needed and return the samples, at the device's current rate.
     fn samples_for(&self, path: &PathBuf) -> Result<Arc<Samples>> {
         let rate = self.device_rate()?;
-        {
-            let mut cache = self.cache.lock();
-            // A device change that moves the rate invalidates every decoded
-            // buffer, because the callback copies frames rather than
-            // converting them.
-            cache.retune(rate);
-            if cache.is_undecodable(path) {
-                return Err(StackError::Other("file cannot be decoded".into()));
+        loop {
+            {
+                let mut cache = self.cache.lock();
+                // A device change that moves the rate invalidates every
+                // decoded buffer, because the callback copies frames rather
+                // than converting them.
+                cache.retune(rate);
+                if cache.is_undecodable(path) {
+                    return Err(StackError::Other("file cannot be decoded".into()));
+                }
+                if let Some(hit) = cache.get(path) {
+                    return Ok(hit);
+                }
             }
-            if let Some(hit) = cache.get(path) {
-                return Ok(hit);
+
+            // Claim the decode, or wait for whoever already has it and then
+            // re-check the cache. The wait is bounded: if the thread holding
+            // the claim dies, a waiter decodes it itself rather than hanging
+            // the play that is sitting on this call.
+            let mut inflight = self.inflight.lock();
+            if inflight.contains(path) {
+                self.inflight_done
+                    .wait_for(&mut inflight, DECODE_WAIT);
+                continue;
             }
+            inflight.insert(path.clone());
+            drop(inflight);
+            break;
         }
-        match decode::decode(path, rate) {
-            Ok(samples) => {
-                self.cache.lock().insert(path.clone(), samples.clone());
-                Ok(samples)
-            }
-            Err(err) => {
-                self.cache.lock().mark_undecodable(path.clone());
-                Err(err)
-            }
+
+        let decoded = decode::decode(path, rate, decode::Quality::Preview);
+        match &decoded {
+            Ok(samples) => self.cache.lock().insert(path.clone(), samples.clone()),
+            Err(_) => self.cache.lock().mark_undecodable(path.clone()),
         }
+        self.inflight.lock().remove(path);
+        self.inflight_done.notify_all();
+        decoded
     }
 
     /// Start `path` at `offset_sec`. Blocking: call it off the UI thread.

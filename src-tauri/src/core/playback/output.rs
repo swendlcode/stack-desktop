@@ -685,15 +685,23 @@ pub fn spawn(
                         // Dropping the stream closes it; the next pass builds
                         // a replacement against whatever the default is now.
                         stream = None;
+                        teardown(&shared);
                     }
                     Err(RecvTimeoutError::Timeout) => {
                         // The honest version of the device check the webview
                         // could never do: ask the host what the default
                         // output actually is, rather than inferring it from a
                         // latency figure that may be invented.
-                        if stream.is_some() && default_output_name() != last_device {
+                        //
+                        // An empty name means the host did not answer this
+                        // once, not that the device changed. Treating it as a
+                        // change tore down a working stream on a transient
+                        // CoreAudio hiccup and rebuilt it for nothing.
+                        let now = default_output_name();
+                        if stream.is_some() && !now.is_empty() && now != last_device {
                             tracing::info!("audio: default output changed, rebuilding");
                             stream = None;
+                            teardown(&shared);
                         }
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -703,6 +711,27 @@ pub fn spawn(
         .expect("spawn audio thread");
 
     device_tx
+}
+
+/// Forget everything that described the stream we just dropped.
+///
+/// `device_rate` is the load-bearing one. It used to survive a teardown, so
+/// `Player::device_rate()` answered instantly with the *old* device's rate
+/// while `stream` was `None`: the file was decoded and resampled to a rate
+/// nothing was going to play it at, cached that way, and then copied frame
+/// for frame by the new mixer — which is to say played at the wrong pitch and
+/// speed. The next play called `retune` and silently dropped the mis-rated
+/// buffer, so it corrected itself after one sample. That is exactly the shape
+/// of a bug reported as "it sounded weird once".
+///
+/// Clearing it makes `device_rate()` wait for the replacement instead, which
+/// is the honest answer to "what rate is the output running at" when there is
+/// no output.
+fn teardown(shared: &Shared) {
+    shared.device_rate.store(0, Ordering::Release);
+    // The voice went with the mixer, so nothing is sounding. Without this the
+    // transport kept claiming it was playing until the next command.
+    shared.playing.store(false, Ordering::Release);
 }
 
 fn default_output_name() -> String {

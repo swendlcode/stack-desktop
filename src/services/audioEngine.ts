@@ -31,6 +31,7 @@ import {
   INPUT_ATTRIBUTION_MS,
   LOG_DUMP_THROTTLE_MS,
   NO_SOUND_MS,
+  PREFETCH_MAX_SECONDS,
   SAMPLE_GAIN_BOOST,
   SLOW_START_MS,
 } from './audio/constants';
@@ -114,7 +115,12 @@ class AudioEngine {
   }
 
   /** Kick off a background decode (no-op if already cached or decoding). */
-  prefetch(path: string): void {
+  prefetch(path: string, durationMs?: number | null): void {
+    // Same contract as the backend engine: a speculative warm passes its
+    // length and gets judged against PREFETCH_MAX_SECONDS, a deliberate one
+    // does not. Both engines must agree or the hover cap silently stops
+    // applying in browser mode.
+    if (durationMs != null && durationMs > PREFETCH_MAX_SECONDS * 1000) return;
     this.buffers.prefetch(path);
   }
 

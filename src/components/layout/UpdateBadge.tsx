@@ -1,81 +1,108 @@
 import { useState } from 'react';
-import { ArrowUp2, CloseCircle, Refresh, TickCircle } from '../ui/icons';
+import { ArrowUp2, Refresh, TickCircle, Warning2 } from '../ui/icons';
 import { useAppUpdate } from '../../hooks/useAppUpdate';
+import { UpdateModal } from './UpdateModal';
 
 /**
  * In-app update control. Downloads in the background while the app stays
  * usable, and only restarts when the user chooses to.
+ *
+ * The pill is deliberately a fixed, short label — never the version number.
+ * It shares the title bar's right-hand cell with the folder picker, the theme
+ * flip and settings, and "Update to v1.0.35" wrapped onto a second line
+ * inside a 48px bar as soon as the window narrowed. Everything the update has
+ * to say lives in the modal now, which also has room for the release notes.
  */
 export function UpdateBadge() {
-  const { stage, version, progress, error, install, restart } = useAppUpdate();
+  const {
+    stage,
+    version,
+    currentVersion,
+    notes,
+    progress,
+    error,
+    install,
+    restart,
+  } = useAppUpdate();
   const [dismissed, setDismissed] = useState(false);
+  const [open, setOpen] = useState(false);
 
   if (stage === 'idle' || dismissed) return null;
 
+  const pct = progress === null ? null : Math.round(progress * 100);
+
+  // `whitespace-nowrap` and `shrink-0` are the whole point: this control may
+  // be narrowed by its neighbours but must never reflow.
   const shell =
-    'flex items-center gap-1 rounded-md border border-stack-fire/30 bg-stack-fire/10 pl-2 pr-1 py-1';
+    'no-drag flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium transition-colors';
+  const fire = `${shell} border-stack-fire/30 bg-stack-fire/10 text-stack-fire hover:bg-stack-fire/20`;
+  const red = `${shell} border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20`;
 
-  if (stage === 'downloading') {
-    const pct = progress === null ? null : Math.round(progress * 100);
-    return (
-      <div className={shell} title={`Downloading Stack v${version}`}>
-        <Refresh size={11} color="currentColor" variant="Linear" className="animate-spin" />
-        <span className="mono text-xs font-medium text-stack-fire">
-          {pct === null ? 'Updating…' : `${pct}%`}
-        </span>
-      </div>
-    );
-  }
-
-  if (stage === 'ready') {
-    return (
-      <div className={shell}>
-        <button
-          onClick={restart}
-          className="flex items-center gap-1 text-xs font-medium text-stack-fire transition-colors hover:text-stack-fire/80"
-          title={`Stack v${version} is installed — restart to finish`}
-        >
-          <TickCircle size={11} color="currentColor" variant="Bold" />
-          Restart to update
-        </button>
-      </div>
-    );
-  }
-
-  if (stage === 'error') {
-    return (
-      <div className="flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 pl-2 pr-1 py-1">
-        <span className="text-xs font-medium text-red-300" title={error ?? undefined}>
-          Update failed
-        </span>
-        <button
-          onClick={() => setDismissed(true)}
-          className="ml-0.5 text-red-300/60 transition-colors hover:text-red-300"
-          aria-label="Dismiss"
-        >
-          <CloseCircle size={13} color="currentColor" variant="Linear" />
-        </button>
-      </div>
-    );
-  }
+  const { className, icon, label, hint } =
+    stage === 'downloading'
+      ? {
+          className: fire,
+          icon: (
+            <Refresh
+              size={11}
+              color="currentColor"
+              variant="Linear"
+              className="animate-spin"
+            />
+          ),
+          label: pct === null ? 'Updating' : `${pct}%`,
+          hint: `Downloading Stack ${version ?? ''}`.trim(),
+        }
+      : stage === 'ready'
+        ? {
+            className: fire,
+            icon: <TickCircle size={11} color="currentColor" variant="Bold" />,
+            label: 'Restart',
+            hint: `Stack ${version ?? ''} is installed — restart to finish`.trim(),
+          }
+        : stage === 'error'
+          ? {
+              className: red,
+              icon: <Warning2 size={11} color="currentColor" variant="Bulk" />,
+              label: 'Failed',
+              hint: error ?? 'The update did not install',
+            }
+          : {
+              className: fire,
+              icon: <ArrowUp2 size={11} color="currentColor" variant="Bold" />,
+              label: 'Update',
+              hint: `Stack ${version ?? ''} is available`.trim(),
+            };
 
   return (
-    <div className={shell}>
+    <>
       <button
-        onClick={install}
-        className="flex items-center gap-1 text-xs font-medium text-stack-fire transition-colors hover:text-stack-fire/80"
-        title={`Stack v${version} is available — click to update`}
+        onClick={() => setOpen(true)}
+        className={className}
+        title={hint}
+        aria-label={hint}
       >
-        <ArrowUp2 size={11} color="currentColor" variant="Bold" />
-        Update to v{version}
+        {icon}
+        <span className="mono">{label}</span>
       </button>
-      <button
-        onClick={() => setDismissed(true)}
-        className="ml-0.5 text-stack-fire/60 transition-colors hover:text-stack-fire"
-        aria-label="Dismiss update"
-      >
-        <CloseCircle size={13} color="currentColor" variant="Linear" />
-      </button>
-    </div>
+
+      {open && (
+        <UpdateModal
+          stage={stage}
+          version={version}
+          currentVersion={currentVersion}
+          notes={notes}
+          progress={progress}
+          error={error}
+          onInstall={install}
+          onRestart={restart}
+          onDismiss={() => {
+            setDismissed(true);
+            setOpen(false);
+          }}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
   );
 }
