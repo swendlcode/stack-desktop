@@ -20,6 +20,7 @@ import { DawBadge } from "./DawBadge";
 import { PackCover } from "./PackCover";
 import { DawIcon, hasDawIcon } from "./DawIcon";
 import { usePlayerStore } from "../../stores/playerStore";
+import { heardProgress, usePlayHistoryStore } from "../../stores/playHistoryStore";
 import { assetService } from "../../services/assetService";
 import { projectService } from "../../services/projectService";
 import { dragService } from "../../services/dragService";
@@ -40,6 +41,7 @@ import { useStackDropZoneStore } from "../../stores/stackDropZoneStore";
 import { audioEngine } from "../../services/audioEngine";
 import { isScrollingNow } from "../../hooks/useScrollActivity";
 import { cellWidthStyle, nameCellStyle } from "../../utils/columnWidths";
+import { parentDir } from "../../utils/fileUtils";
 import { useAssetLabels } from "../../hooks/useAssetLabels";
 import { LabelDots } from "./LabelDots";
 import { LabelCreateModal } from "./LabelCreateModal";
@@ -138,10 +140,22 @@ export const AssetRow = memo(function AssetRow({
   // Progress comes straight from the store. The audio engine drives currentTime
   // via usePlayer's onTimeUpdate hook, so the store is always within ~50ms of
   // the engine — no need to poll the engine directly from each row.
-  const progress =
+  const livePlayed =
     isActive && asset.type === "sample" && duration > 0
       ? Math.min(1, Math.max(0, currentTime / duration))
       : 0;
+
+  // A row that is not the live one still shows how far through it this session
+  // got, which is what makes a folder you have already worked through legible
+  // at a glance rather than a wall of identical waveforms.
+  //
+  // Only the counter is subscribed to, and it moves once per sample you leave
+  // — never per tick. That distinction is the whole reason the fractions live
+  // in a Map instead of in the store: the playhead must not reach a row that
+  // is not playing, which is what the two selectors above exist to prevent.
+  usePlayHistoryStore((s) => s.epoch);
+  const progress =
+    livePlayed > 0 ? livePlayed : isActivePlaying ? 0 : heardProgress(asset.id);
 
   // Start (or seek) this row at a 0–1 position along its length.
   const playFrom = (fraction: number) => {
@@ -272,9 +286,7 @@ export const AssetRow = memo(function AssetRow({
       if (found?.rootPath) return found.rootPath;
     }
     if (!asset.path) return null;
-    const parts = asset.path.replace(/\\/g, "/").split("/");
-    parts.pop();
-    return parts.join("/") || null;
+    return parentDir(asset.path);
   })();
 
   // A project row leads with its DAW's mark instead of generic folder art —

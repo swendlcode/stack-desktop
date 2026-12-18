@@ -22,6 +22,7 @@ import { audioEngine } from "../../services/audioEngine";
 import { assetService } from "../../services/assetService";
 import { dragService } from "../../services/dragService";
 import { useStackDropZoneStore } from "../../stores/stackDropZoneStore";
+import { parentDir } from "../../utils/fileUtils";
 
 /**
  * The progress line is the only thing in the bar that depends on playback
@@ -190,13 +191,7 @@ export function PlayerBar() {
   }, []);
 
   // Derive pack root for cover art
-  const packRoot = currentAsset?.path
-    ? (() => {
-        const parts = currentAsset.path.replace(/\\/g, "/").split("/");
-        parts.pop();
-        return parts.join("/") || null;
-      })()
-    : null;
+  const packRoot = currentAsset?.path ? parentDir(currentAsset.path) : null;
 
   // Can we go prev/next?
   const currentIdx = currentAsset

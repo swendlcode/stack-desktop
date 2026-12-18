@@ -19,3 +19,17 @@ export function classifyExtension(ext: string): AssetType | null {
   if (['als'].includes(e)) return 'project';
   return null;
 }
+
+/**
+ * The folder a file sits in, or null when there is nothing above it.
+ *
+ * This is how a pack root is derived for artwork and for the icon a drag
+ * carries, which is why it had grown four copies — the row, the player bar,
+ * the title-bar chip and the player-bar waveform all need it. Windows paths
+ * arrive with backslashes, so they are normalised first.
+ */
+export function parentDir(path: string): string | null {
+  const parts = path.replace(/\\/g, '/').split('/');
+  parts.pop();
+  return parts.join('/') || null;
+}

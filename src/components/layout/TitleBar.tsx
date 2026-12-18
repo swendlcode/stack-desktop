@@ -5,12 +5,18 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Setting2, Sun, Moon, HamburgerMenu } from '../ui/icons';
 import { FolderPicker } from '../library/FolderPicker';
 import { UpdateBadge } from './UpdateBadge';
-import { NowPlayingChip } from './NowPlayingChip';
+import { isMacDesktop, MAC_TRAFFIC_LIGHTS_END } from '../../utils/platform';
 import { SmartSearch } from '../browser/SmartSearch';
 import { useSearch } from '../../hooks/useSearch';
 import { settingsService } from '../../services/settingsService';
 import { applyTheme, patchCachedSettings } from '../../hooks/useTheme';
 import type { Settings } from '../../types';
+
+// The bar pads itself by 16px at `md` and up (px-4). The left cell starts
+// there, so it only has to make up the rest of the distance to the far edge
+// of the traffic lights, plus a little air. Below `md` the bar pads by 8
+// (px-2), so the drawer toggle clears them by that much less.
+const MAC_LEFT_INSET = MAC_TRAFFIC_LIGHTS_END - 16 + 8;
 
 export function TitleBar() {
   const activePage = useUiStore((s) => s.activePage);
@@ -64,10 +70,18 @@ export function TitleBar() {
       />
 
       {/* Foreground content sits above drag layer.
-          Below `md` this cell carries the drawer toggle; at `md` and up it
-          carries the now-playing drag handle. Either way it is the left
-          column of the grid that centres the search box. */}
-      <div className="pointer-events-none z-10 flex h-full min-w-0 shrink-0 items-center gap-2">
+          Below `md` this cell carries the drawer toggle; at `md` and up it is
+          empty. Either way it is the left column of the grid that centres the
+          search box. */}
+      <div
+        className="pointer-events-none z-10 flex h-full min-w-0 shrink-0 items-center gap-2"
+        // On macOS the native window buttons are painted over this cell, so
+        // nothing of ours may be drawn before their far edge. Only the drawer
+        // toggle is affected now, since the cell is empty at `md` and up — but
+        // that toggle sits exactly under them without this, and a click there
+        // goes to the window button rather than to us.
+        style={isMacDesktop ? { paddingLeft: MAC_LEFT_INSET } : undefined}
+      >
         <button
           onClick={toggleMobileNav}
           className="no-drag pointer-events-auto flex h-10 w-10 items-center justify-center rounded-lg text-gray-300 transition-colors hover:bg-gray-800 hover:text-stack-white md:hidden"
@@ -75,9 +89,6 @@ export function TitleBar() {
         >
           <HamburgerMenu size={20} color="currentColor" variant="Linear" />
         </button>
-        {/* Always-reachable drag handle for the current sample. Hidden below
-            `md`, where this cell is the drawer toggle and there is no room. */}
-        <NowPlayingChip />
       </div>
 
       {/* Search — fills the row on phones, centred on desktop */}

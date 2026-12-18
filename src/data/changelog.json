@@ -1,4 +1,14 @@
 {
+  "1.0.37": {
+    "date": "2026-12-18",
+    "title": "Drag from the waveform",
+    "summary": "The waveform in the player bar is now a drag handle, and samples you have already auditioned keep their fill so you can see what you have been through.",
+    "highlights": [
+      "Hold the waveform in the player bar and drag it straight into your DAW.",
+      "Samples you have played keep their fill, showing how far through each one you got.",
+      "The now-playing chip has left the title bar, where it sat under the window buttons on macOS."
+    ]
+  },
   "1.0.36": {
     "date": "2026-12-09",
     "title": "Samples play sooner",
