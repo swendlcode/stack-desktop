@@ -144,12 +144,17 @@ pub async fn get_waveform(
                 tracing::debug!("waveform skipped (file missing): {}", path_str);
                 return Ok(vec![]);
             }
+            // A file that is there and will not decode is a failure, and it
+            // has to reach the interface as one. Returning an empty vec made
+            // it indistinguishable from a sample with no waveform yet and from
+            // one that is genuinely silent, so a file Stack could not read
+            // drew a flat line and said nothing (issue #21).
             tracing::warn!("waveform analysis failed for {}: {}", path_str, e);
-            return Ok(vec![]);
+            return Err(e);
         }
         Err(e) => {
             tracing::warn!("waveform task panicked for {}: {}", path_str, e);
-            return Ok(vec![]);
+            return Err(crate::error::StackError::Other(e.to_string()));
         }
     };
 
@@ -157,8 +162,11 @@ pub async fn get_waveform(
     let repo = state.asset_repo.clone();
     let id_clone = id.clone();
     let waveform = analysis.waveform.clone();
-    tokio::task::spawn_blocking(move || repo.set_waveform(&id_clone, &waveform))
-        .await
+    let (dur, rate, chans) = (analysis.duration_ms, analysis.sample_rate, analysis.channels);
+    tokio::task::spawn_blocking(move || {
+        repo.set_waveform_with_info(&id_clone, &waveform, dur, rate, chans)
+    })
+    .await
         .map_err(|e| crate::error::StackError::Other(e.to_string()))??;
 
     // Notify frontend so any other open viewers update immediately

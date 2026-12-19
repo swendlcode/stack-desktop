@@ -25,8 +25,15 @@ export function WaveformViewer({
   // lives inside the query function, so this component never subscribes to
   // scroll state and never re-renders because of it.
   const shouldFetch = !preloaded || preloaded.length === 0;
-  const { data: fetched } = useWaveformData(shouldFetch ? assetId : null);
+  const { data: fetched, isError } = useWaveformData(shouldFetch ? assetId : null);
   const effective = shouldFetch ? fetched : preloaded;
+
+  // A sample the backend cannot read used to draw the same flat placeholder as
+  // one whose waveform has simply not been computed yet, so a file Stack could
+  // not decode was indistinguishable from an empty one and from a silent one
+  // (issue #21). Saying so is the whole fix: there is nothing to retry and
+  // nothing the user did wrong.
+  const failed = shouldFetch && isError;
 
   useWaveformCanvas(canvasRef, effective, progress, height);
 
@@ -70,6 +77,16 @@ export function WaveformViewer({
         onPointerDown={handlePointerDown}
         aria-label="Waveform"
       />
+      {failed && (
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          title="Stack could not decode this file"
+        >
+          <span className="rounded border border-gray-700 bg-gray-800/85 px-1.5 py-0.5 text-[10px] uppercase tracking-widest text-gray-400">
+            couldn&rsquo;t decode
+          </span>
+        </div>
+      )}
     </div>
   );
 }

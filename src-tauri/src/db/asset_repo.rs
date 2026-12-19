@@ -608,13 +608,40 @@ impl AssetRepository {
         Ok(())
     }
 
-    pub fn set_waveform(&self, id: &str, data: &[f32]) -> Result<()> {
+    /// Store the waveform and, while the analysis is in hand, fill in any
+    /// header fields the file never gave up at index time.
+    ///
+    /// A file the indexer could not read has no duration, and a row with no
+    /// duration is more than a blank column: `AssetRow` passes `durationMs` to
+    /// `audioEngine.prefetch`, and the length cap only applies when a caller
+    /// states a length — so hovering one of these fired an uncapped whole-file
+    /// decode. The `COALESCE` is what makes this safe to run on every analysis:
+    /// anything already known wins, exactly as the indexer's own upsert does.
+    pub fn set_waveform_with_info(
+        &self,
+        id: &str,
+        data: &[f32],
+        duration_ms: u64,
+        sample_rate: u32,
+        channels: u8,
+    ) -> Result<()> {
         let conn = self.db.get()?;
-        // Store as base64-encoded little-endian f32 bytes — ~6x smaller than JSON.
+        // Base64-encoded little-endian f32 bytes — ~6x smaller than JSON.
         let encoded = waveform_to_base64(data);
         conn.execute(
-            "UPDATE assets SET waveform_data = ?1 WHERE id = ?2",
-            params![encoded, id],
+            "UPDATE assets SET
+                waveform_data = ?1,
+                duration_ms   = COALESCE(duration_ms, ?3),
+                sample_rate   = COALESCE(sample_rate, ?4),
+                channels      = COALESCE(channels, ?5)
+             WHERE id = ?2",
+            params![
+                encoded,
+                id,
+                duration_ms as i64,
+                sample_rate as i64,
+                channels as i64
+            ],
         )?;
         Ok(())
     }

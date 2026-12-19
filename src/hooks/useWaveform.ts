@@ -23,6 +23,12 @@ export function useWaveformData(id: string | null) {
     },
     enabled: Boolean(id),
     staleTime: Infinity,
+    // A file that will not decode will not decode three times either, and
+    // every attempt is a full read plus a decode on a background thread. The
+    // verdict is kept for the session the way a cached waveform is, so
+    // scrolling back past a broken row does not re-attempt it.
+    retry: false,
+    retryOnMount: false,
   });
 }
 

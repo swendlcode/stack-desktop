@@ -1,4 +1,13 @@
 {
+  "1.0.38": {
+    "date": "2026-12-19",
+    "title": "Samples that would not play",
+    "summary": "Some WAV files played silence and showed an empty waveform. They work now, and a file Stack genuinely cannot read says so instead of looking empty.",
+    "highlights": [
+      "WAV files with an unusual header play and draw their waveform again. Native Instruments and Maschine libraries are full of them.",
+      "A file Stack cannot decode is labelled, rather than drawn as an empty sample."
+    ]
+  },
   "1.0.37": {
     "date": "2026-12-18",
     "title": "Drag from the waveform",

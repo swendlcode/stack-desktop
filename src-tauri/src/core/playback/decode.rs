@@ -16,12 +16,9 @@ use rubato::{
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::error::{Result, StackError};
+use crate::metadata::audio_source;
 
 /// How many frames the resampler works on at a time.
 const RESAMPLE_CHUNK: usize = 1024;
@@ -95,24 +92,11 @@ impl Samples {
 /// output buffer without further work on the audio thread.
 pub fn decode(path: &Path, target_rate: u32, quality: Quality) -> Result<Arc<Samples>> {
     let started = std::time::Instant::now();
-    let file = std::fs::File::open(path)?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
 
-    // The extension is a hint, not a decision: symphonia probes the bytes and
-    // a mislabelled file still decodes.
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|e| StackError::Other(format!("probe: {e}")))?;
+    // Opening goes through `audio_source` rather than straight to symphonia:
+    // a WAV header symphonia refuses is repaired there, and playback and the
+    // waveform have to agree about which files are readable.
+    let probed = audio_source::probe(path)?;
     let mut format = probed.format;
 
     let track = format
@@ -391,6 +375,24 @@ mod tests {
             preview.frames(),
             master.frames()
         );
+    }
+
+    /// Issue #21, end to end: a WAV whose `fmt ` chunk is 20 bytes long —
+    /// valid, and all over the Maschine libraries — used to decode to nothing
+    /// at all. It has to come back as audio, not as an error and not as
+    /// silence.
+    #[test]
+    fn a_twenty_byte_fmt_chunk_decodes_to_real_audio() {
+        let dir = tmpdir("fmt20");
+        let path = dir.join("maschine.wav");
+        let bytes = crate::metadata::audio_source::wav_with_fmt_len(20, Some(b"AFAn"));
+        std::fs::write(&path, bytes).expect("write");
+
+        let out = decode(&path, 44_100, Quality::Preview).expect("decode");
+        assert_eq!(out.channels, 2);
+        assert_eq!(out.frames(), 4_410);
+        let peak = out.data.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.2, "decoded a silent buffer, peak was {peak}");
     }
 
     /// Not an assertion, a measurement. `cargo test -- --ignored --nocapture

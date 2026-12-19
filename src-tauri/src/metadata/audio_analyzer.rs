@@ -1,16 +1,12 @@
-use std::fs::File;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use symphonia::core::audio::{AudioBuffer, Signal};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::error::{Result, StackError};
+use crate::metadata::audio_source;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AudioInfo {
@@ -32,16 +28,7 @@ pub struct AudioAnalysis {
 
 /// Quick format probe — reads headers only, no full decode. Cheap.
 pub fn quick_info(path: &Path) -> Result<AudioInfo> {
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| StackError::Other(format!("probe: {}", e)))?;
+    let probed = audio_source::probe(path)?;
 
     let track = probed
         .format
@@ -73,16 +60,7 @@ pub fn quick_info(path: &Path) -> Result<AudioInfo> {
 pub fn analyze(path: &Path) -> Result<AudioAnalysis> {
     const TARGET_BARS: usize = 1024;
 
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| StackError::Other(format!("probe: {}", e)))?;
+    let probed = audio_source::probe(path)?;
 
     let mut format = probed.format;
     let track = format

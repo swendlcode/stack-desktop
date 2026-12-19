@@ -1,3 +1,4 @@
+pub mod audio_source;
 pub mod audio_analyzer;
 pub mod filename_parser;
 pub mod loop_type;
