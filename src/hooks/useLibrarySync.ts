@@ -8,6 +8,9 @@ import { libraryTreeKey } from './useLibraryTree';
 import type { ScanProgress } from '../types';
 import type { Pack, TreeNode } from '../types';
 
+/** While deletions keep coming, refresh at most this often. */
+const DELETE_REFRESH_INTERVAL_MS = 1_000;
+
 /**
  * Listen for backend events and invalidate queries / update stores.
  * Asset-indexed events are debounced so we don't hammer the DB with
@@ -22,9 +25,30 @@ export function useLibrarySync() {
   const deleteBatchRef = useRef(0);
   const deleteBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deleteNoticeClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deleteRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDeleteRefreshAtRef = useRef(0);
 
   useEffect(() => {
     const unsubs: Array<Promise<() => void>> = [];
+
+    // Moving or deleting a folder sends one event per file. Refreshing on each
+    // refetches the list, the tree and every visible waveform every time:
+    // 1,335 deletions made ~40,000 backend calls and took the webview past
+    // 3GB. So the first deletion refreshes at once, and the ones that follow
+    // share a refresh per interval. The last one is always covered.
+    const refreshAfterDelete = () => {
+      if (deleteRefreshTimerRef.current) return; // already due, will include this one
+      const refresh = () => {
+        deleteRefreshTimerRef.current = null;
+        lastDeleteRefreshAtRef.current = Date.now();
+        queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
+        queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
+        queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+      };
+      const wait = lastDeleteRefreshAtRef.current + DELETE_REFRESH_INTERVAL_MS - Date.now();
+      if (wait <= 0) refresh();
+      else deleteRefreshTimerRef.current = setTimeout(refresh, wait);
+    };
 
     unsubs.push(
       listen<ScanProgress>('stack://scan-progress', (e) => {
@@ -107,32 +131,24 @@ export function useLibrarySync() {
         const affected = raw.replace(/\\/g, '/').replace(/\/+$/, '');
         if (affected) {
           // Apply immediate optimistic pruning so UI reacts instantly to external deletes.
+          // Only what was deleted, never its parents: they still exist, and would
+          // stay missing until the batched refresh brings them back.
           queryClient.setQueryData<TreeNode[]>(libraryTreeKey, (old) =>
             (old ?? []).filter((node) => {
               const nodePath = node.path.replace(/\\/g, '/').replace(/\/+$/, '');
-              return !(
-                nodePath === affected ||
-                nodePath.startsWith(`${affected}/`) ||
-                affected.startsWith(`${nodePath}/`)
-              );
+              return !(nodePath === affected || nodePath.startsWith(`${affected}/`));
             })
           );
           queryClient.setQueryData<Pack[]>(packQueryKeys.all, (old) =>
             (old ?? []).filter((pack) => {
               const rootPath = pack.rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
-              return !(
-                rootPath === affected ||
-                rootPath.startsWith(`${affected}/`) ||
-                affected.startsWith(`${rootPath}/`)
-              );
+              return !(rootPath === affected || rootPath.startsWith(`${affected}/`));
             })
           );
         }
 
         // Deletions can happen outside the app; refresh quickly so UI stays live.
-        queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
-        queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
-        queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+        refreshAfterDelete();
 
         deleteBatchRef.current += Math.max(1, Number(e.payload?.count ?? 1));
         if (deleteBatchTimerRef.current) clearTimeout(deleteBatchTimerRef.current);
@@ -154,6 +170,8 @@ export function useLibrarySync() {
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (deleteBatchTimerRef.current) clearTimeout(deleteBatchTimerRef.current);
       if (deleteNoticeClearTimerRef.current) clearTimeout(deleteNoticeClearTimerRef.current);
+      if (deleteRefreshTimerRef.current) clearTimeout(deleteRefreshTimerRef.current);
+      deleteRefreshTimerRef.current = null;
       Promise.all(unsubs).then((fns) => fns.forEach((fn) => fn()));
     };
   }, [queryClient, setProgress, setExternalDeleteNotice]);
