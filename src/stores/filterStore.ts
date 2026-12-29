@@ -70,6 +70,8 @@ function loadSort(): SortOptions {
       // Never resurrect shuffle across launches — it's a one-shot gesture.
       // Relevance is the same kind of thing: the app always starts with an
       // empty box, and a relevance sort with no query ranks nothing.
+      // 'modified' belongs to the project views, not to the page the app opens on.
+      if (parsed.field === 'modified') return DEFAULT_SORT;
       if (parsed.field === 'random' || parsed.field === 'relevance') return DEFAULT_SORT;
       return parsed as SortOptions;
     }

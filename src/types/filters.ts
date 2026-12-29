@@ -26,11 +26,14 @@ export interface AssetFilters {
 }
 
 /**
+ * 'modified' is when a DAW project file was last saved; other types fall back
+ * to when their row last changed.
+ *
  * 'relevance' is bm25 over the FTS index, so it only means anything while
  * there is a query to rank against. It is derived from the search box, never
  * persisted as the resting default.
  */
-export type SortField = 'filename' | 'bpm' | 'key' | 'duration' | 'pack' | 'added' | 'mostUsed' | 'mostRecent' | 'random' | 'relevance';
+export type SortField = 'filename' | 'bpm' | 'key' | 'duration' | 'pack' | 'added' | 'mostUsed' | 'mostRecent' | 'modified' | 'random' | 'relevance';
 export type SortDirection = 'asc' | 'desc';
 
 export interface SortOptions {

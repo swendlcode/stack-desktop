@@ -17,6 +17,10 @@ pub struct ProjectMeta {
     pub version: Option<String>,
     pub track_count: Option<u32>,
     pub tempo: Option<f32>,
+    /// Arrangement length at the project's tempo; tempo automation is not followed.
+    pub length_ms: Option<i64>,
+    /// Root note and "major" / "minor", when the project says.
+    pub key: Option<(&'static str, &'static str)>,
     pub time_signature: Option<String>,
     pub last_modified: Option<u64>,
     pub plugins: Vec<String>,
@@ -125,11 +129,18 @@ pub fn parse(path: &Path) -> Result<ProjectMeta> {
 
     // Try to extract additional metadata for supported formats
     let mut tempo = tempo;
+    let mut length_ms = None;
+    let mut key = None;
     let (mut version, mut track_count, mut plugins, mut sample_count) = match ext.as_str() {
         "als" => match read_als(path) {
             Some(info) => {
                 // The set's own tempo wins over a guess from the filename.
                 tempo = info.tempo.or(tempo);
+                key = info.key;
+                length_ms = info
+                    .arrangement_beats
+                    .zip(info.tempo)
+                    .map(|(beats, bpm)| (beats * 60_000.0 / f64::from(bpm)).round() as i64);
                 (info.version, Some(info.track_count), info.plugins, Some(info.sample_count))
             }
             None => (None, None, Vec::new(), None),
@@ -192,6 +203,8 @@ pub fn parse(path: &Path) -> Result<ProjectMeta> {
         version,
         track_count,
         tempo,
+        length_ms,
+        key,
         time_signature,
         last_modified,
         plugins,

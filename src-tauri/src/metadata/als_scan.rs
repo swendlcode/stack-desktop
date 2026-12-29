@@ -5,7 +5,7 @@
 //! small fixed buffer instead of being held in memory. Everything here is plain
 //! byte handling and behaves the same on macOS and Windows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 
 /// Bytes unpacked per step. Memory use per set stays at about this size.
@@ -22,6 +22,10 @@ pub struct AlsInfo {
     pub track_count: u32,
     pub sample_count: u32,
     pub tempo: Option<f32>,
+    /// Where the last arrangement clip ends, in beats. None without any clips.
+    pub arrangement_beats: Option<f64>,
+    /// Root note and "major" / "minor", from the scale chosen in Live.
+    pub key: Option<(&'static str, &'static str)>,
     /// VST2, VST3 and Audio Unit names, sorted, without duplicates.
     pub plugins: Vec<String>,
 }
@@ -71,14 +75,34 @@ fn scan_xml<R: Read>(mut xml: R) -> io::Result<AlsInfo> {
 
     let mut info = state.info;
     info.plugins = state.plugins.into_iter().collect();
+    // Many sets only have the key on their clips. The most used one wins.
+    info.key = state.set_key.or_else(|| {
+        let most_used = state.clip_keys.into_iter().max_by_key(|(_, clips)| *clips);
+        most_used.map(|(key, _)| key)
+    });
     Ok(info)
 }
+
+const NOTES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+type Key = (&'static str, &'static str);
 
 #[derive(Default)]
 struct State {
     info: AlsInfo,
     plugins: BTreeSet<String>,
     in_tempo: bool,
+    /// Inside a track's arrangement clips, as opposed to Session or take-lane ones.
+    in_arrangement: bool,
+    in_scale: bool,
+    scale_root: Option<usize>,
+    /// Scales start inside `<Tracks>` for clips, and after it for the set.
+    after_tracks: bool,
+    set_key: Option<Key>,
+    /// How many clips carry each key.
+    clip_keys: BTreeMap<Key, u32>,
     in_plugin: bool,
     /// Plugin presets carry a `<Name>` of their own, which is not the plugin's.
     preset_depth: u32,
@@ -90,7 +114,7 @@ impl State {
         // Most tags are irrelevant: decide on the first byte.
         if !matches!(
             rest.first(),
-            Some(b'/' | b'A' | b'M' | b'N' | b'P' | b'S' | b'T' | b'V')
+            Some(b'/' | b'A' | b'C' | b'M' | b'N' | b'P' | b'R' | b'S' | b'T' | b'V')
         ) {
             return;
         }
@@ -110,6 +134,36 @@ impl State {
             }
             b"MidiTrack" | b"AudioTrack" => self.info.track_count += 1,
             b"SampleRef" => self.info.sample_count += 1,
+            b"ArrangerAutomation" => self.in_arrangement = true,
+            b"/ArrangerAutomation" => self.in_arrangement = false,
+            b"CurrentEnd" if self.in_arrangement => {
+                if let Some(end) = attr(rest, b"Value")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|e| e.is_finite() && *e > 0.0)
+                {
+                    let last = self.info.arrangement_beats.unwrap_or(0.0);
+                    self.info.arrangement_beats = Some(last.max(end));
+                }
+            }
+            b"/Tracks" => self.after_tracks = true,
+            b"ScaleInformation" => {
+                self.in_scale = true;
+                self.scale_root = None;
+            }
+            b"/ScaleInformation" => self.in_scale = false,
+            // Live 12 writes `Root`, Live 11 `RootNote`.
+            b"Root" | b"RootNote" if self.in_scale => {
+                self.scale_root = attr(rest, b"Value").and_then(|v| v.parse().ok());
+            }
+            b"Name" if self.in_scale => {
+                if let Some(key) = self.scale_root.and_then(|root| key(root, &attr(rest, b"Value")?)) {
+                    if self.after_tracks {
+                        self.set_key.get_or_insert(key);
+                    } else {
+                        *self.clip_keys.entry(key).or_default() += 1;
+                    }
+                }
+            }
             b"Tempo" => self.in_tempo = true,
             b"/Tempo" => self.in_tempo = false,
             b"Manual" if self.in_tempo && self.info.tempo.is_none() => {
@@ -132,6 +186,20 @@ impl State {
             _ => {}
         }
     }
+}
+
+/// Live 12 numbers its scales, Live 11 names them. Only major and minor are keys
+/// here; C major is what Live writes when no scale was chosen, so it says nothing.
+fn key(root: usize, scale: &str) -> Option<Key> {
+    let scale = match scale {
+        "0" | "Major" => "major",
+        "1" | "Minor" => "minor",
+        _ => return None,
+    };
+    if (root, scale) == (0, "major") {
+        return None;
+    }
+    Some((NOTES.get(root)?, scale))
 }
 
 /// Value of attribute `name` in the tag at the start of `rest`.
@@ -179,6 +247,14 @@ mod tests {
 					<Name Value="Drum &amp; Bass" />
 				</Vst3PluginInfo>
 				<Vst3PluginInfo Id="0"><Name Value="Drum &amp; Bass" /></Vst3PluginInfo>
+				<MainSequencer>
+					<ClipSlotList><ClipSlot><MidiClip Time="0"><CurrentEnd Value="900" /></MidiClip></ClipSlot></ClipSlotList>
+					<ClipTimeable><ArrangerAutomation><Events>
+						<MidiClip Time="64"><CurrentStart Value="64" /><CurrentEnd Value="348" /></MidiClip>
+						<MidiClip Time="0"><CurrentStart Value="0" /><CurrentEnd Value="64" /></MidiClip>
+					</Events></ArrangerAutomation></ClipTimeable>
+				</MainSequencer>
+				<TakeLanes><AudioClip Time="0"><CurrentEnd Value="800" /></AudioClip></TakeLanes>
 			</MidiTrack>
 			<AudioTrack Id="2">
 				<AuPluginInfo Id="0">
@@ -193,6 +269,7 @@ mod tests {
 			<Tempo><LomId Value="0" /><Manual Value="174.5" /></Tempo>
 			<Other><Manual Value="99" /></Other>
 		</MainTrack>
+		<ScaleInformation><Root Value="5" /><Name Value="1" /></ScaleInformation>
 	</LiveSet>
 </Ableton>"#;
 
@@ -202,6 +279,8 @@ mod tests {
             track_count: 2,
             sample_count: 2,
             tempo: Some(174.5),
+            arrangement_beats: Some(348.0),
+            key: Some(("F", "minor")),
             plugins: vec!["AUDelay".into(), "Drum & Bass".into(), "Serum_x64".into()],
         }
     }
@@ -245,6 +324,28 @@ mod tests {
             let xml = format!("{}{}{}", &SET[..at], pad, &SET[at..]);
             assert_eq!(scan(xml.as_bytes()).unwrap(), expected(), "shift {shift}");
         }
+    }
+
+    #[test]
+    fn key_comes_from_the_set_then_the_clips_and_never_from_the_default() {
+        let scale = |root: &str, name: &str| {
+            format!("<ScaleInformation>{root}<Name Value=\"{name}\" /></ScaleInformation>")
+        };
+        let read = |clips: &str, set: &str| {
+            let xml = format!("<Ableton><Tracks>{clips}</Tracks>{set}</Ableton>");
+            scan(xml.as_bytes()).unwrap().key
+        };
+        let default = scale("<Root Value=\"0\" />", "0");
+        let a_sharp = scale("<Root Value=\"10\" />", "1");
+        let g = scale("<Root Value=\"7\" />", "1");
+        let live_11 = scale("<RootNote Value=\"5\" />", "Minor");
+        let phrygian = scale("<Root Value=\"7\" />", "5");
+
+        assert_eq!(read(&default, &default), None);
+        assert_eq!(read(&g, &a_sharp), Some(("A#", "minor")));
+        assert_eq!(read(&format!("{g}{a_sharp}{default}{a_sharp}"), &default), Some(("A#", "minor")));
+        assert_eq!(read("", &live_11), Some(("F", "minor")));
+        assert_eq!(read("", &phrygian), None);
     }
 
     #[test]

@@ -61,7 +61,7 @@ export const COLUMN_DEFS: Record<ColumnId, ColumnDef> = {
   key: def('key', 'Key', 50, 40, 160),
   bpm: def('bpm', 'BPM', 45, 40, 140),
   folder: def('folder', 'Folder', 160, 80, 480),
-  date: def('date', 'Date', 90, 70, 220),
+  date: def('date', 'Date', 112, 70, 220),
 };
 
 /** The Filename column's grow factor at rest, matching the old `flex-[0.85]`. */

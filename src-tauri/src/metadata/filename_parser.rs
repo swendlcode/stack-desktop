@@ -36,7 +36,7 @@ static BPM_STANDALONE_RE: Lazy<Regex> = Lazy::new(|| {
 
 // matches Cmaj, gm, F#min, Bb, Abmaj, Ebm etc. preceded by _ or - or ( or [ or {
 static KEY_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(?:^|[_\-\s\(\[\{])([A-G][b#]?)(maj|min|m)?(?:[_\-\s\.\)\]\}]|$)").unwrap()
+    Regex::new(r"(?i)(?:^|[_\-\s\(\[\{])([A-G][b#]?)(maj|min|m)?(?:[_\-\s\.\(\)\[\]\{\}]|$)").unwrap()
 });
 
 /// Maps a filename token to a normalized instrument category.
@@ -892,6 +892,8 @@ mod tests {
             ("bass_[Gmin]_140bpm.wav", (Some("G".to_string()), Some("minor".to_string()))),
             ("chord_{F#maj}_128bpm.wav", (Some("F#".to_string()), Some("major".to_string()))),
             ("arp_(Bbm)_110bpm.wav", (Some("Bb".to_string()), Some("minor".to_string()))),
+            // A Camelot code may follow with no space
+            ("track (remix D#m[2A]) v2.als", (Some("D#".to_string()), Some("minor".to_string()))),
             // Existing patterns should still work
             ("melody_Cmaj_120bpm.wav", (Some("C".to_string()), Some("major".to_string()))),
             ("bass_Gmin_140bpm.wav", (Some("G".to_string()), Some("minor".to_string()))),

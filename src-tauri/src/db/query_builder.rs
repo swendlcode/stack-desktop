@@ -118,6 +118,11 @@ fn order_clause(sort: &SortOptions, ranked: bool) -> String {
         "duration" => "duration_ms",
         "pack" => "pack_name COLLATE NOCASE",
         "added" => "created_at",
+        // When a project was last saved lives in its metadata; `updated_at` is
+        // only when Stack last wrote the row.
+        "modified" => {
+            "COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.lastModified') END, updated_at)"
+        }
         "mostUsed" => "play_count",
         "mostRecent" => "last_played",
         // A relevance sort that reached here has no MATCH expression to rank
@@ -719,6 +724,28 @@ mod search_expression_tests {
         let q = build_search(&AssetFilters::default(), &sort, 100, 0);
         assert!(!q.sql.contains("matches"), "{}", q.sql);
         assert!(q.sql.contains("ORDER BY last_played DESC, id ASC"), "{}", q.sql);
+    }
+
+    #[test]
+    fn modified_sorts_by_the_saved_date_and_survives_missing_metadata() {
+        let sort = SortOptions { field: "modified".into(), direction: "desc".into() };
+        let q = build_search(&AssetFilters::default(), &sort, 100, 0);
+        let order = q.sql.split(" ORDER BY ").nth(1).unwrap().split(" LIMIT").next().unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE assets (id TEXT, meta TEXT, updated_at INTEGER);
+             INSERT INTO assets VALUES
+               ('old', '{\"lastModified\":100}', 999),
+               ('new', '{\"lastModified\":300}', 1),
+               ('no_date', '{}', 200),
+               ('broken', 'not json', 50);",
+        )
+        .unwrap();
+        let mut stmt = conn.prepare(&format!("SELECT id FROM assets ORDER BY {order}")).unwrap();
+        let ids: Vec<String> =
+            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(ids, ["new", "no_date", "old", "broken"]);
     }
 
     #[test]
