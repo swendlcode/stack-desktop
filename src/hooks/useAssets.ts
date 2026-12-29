@@ -9,7 +9,13 @@ export const assetQueryKeys = {
   search: (filters: unknown, sort: unknown, limit: number, offset: number) =>
     [...assetQueryKeys.all, 'search', filters, sort, limit, offset] as const,
   byId: (id: string) => [...assetQueryKeys.all, 'detail', id] as const,
-  waveform: (id: string) => [...assetQueryKeys.all, 'waveform', id] as const,
+  /**
+   * Deliberately NOT under `all`. Refreshing the list invalidates `all`, and
+   * nested there it refetched the waveform of every mounted row each time, for
+   * data the backend stores once and never changes.
+   */
+  waveforms: ['waveform'] as const,
+  waveform: (id: string) => [...assetQueryKeys.waveforms, id] as const,
   similar: (id: string, limit: number) =>
     [...assetQueryKeys.all, 'similar', id, limit] as const,
 };

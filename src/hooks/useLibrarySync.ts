@@ -32,9 +32,9 @@ export function useLibrarySync() {
     const unsubs: Array<Promise<() => void>> = [];
 
     // Moving or deleting a folder sends one event per file. Refreshing on each
-    // refetches the list, the tree and every visible waveform every time:
-    // 1,335 deletions made ~40,000 backend calls and took the webview past
-    // 3GB. So the first deletion refreshes at once, and the ones that follow
+    // refetches the list and the tree every time, and with waveforms still
+    // included 1,335 deletions made ~40,000 backend calls and took the webview
+    // past 3GB. So the first deletion refreshes at once, and the ones that follow
     // share a refresh per interval. The last one is always covered.
     const refreshAfterDelete = () => {
       if (deleteRefreshTimerRef.current) return; // already due, will include this one
@@ -48,6 +48,25 @@ export function useLibrarySync() {
       const wait = lastDeleteRefreshAtRef.current + DELETE_REFRESH_INTERVAL_MS - Date.now();
       if (wait <= 0) refresh();
       else deleteRefreshTimerRef.current = setTimeout(refresh, wait);
+    };
+
+    // List refreshes leave waveforms alone, so one that failed or came back
+    // empty (a file read while it was still being copied, or gone and since
+    // restored) needs its own second chance once the library has settled.
+    // Reset rather than invalidate: `retryOnMount: false` would keep an
+    // off-screen failure from ever being tried again.
+    const retryUnreadWaveforms = () => {
+      const unread = queryClient.getQueryCache().findAll({
+        queryKey: assetQueryKeys.waveforms,
+        predicate: ({ state }) =>
+          state.status === 'error' ||
+          (state.status === 'success' && !(state.data as number[] | undefined)?.length),
+      });
+      // One by one: resetQueries applies its filter again to pick what to
+      // refetch, and by then a reset query no longer matches that predicate.
+      for (const { queryKey } of unread) {
+        queryClient.resetQueries({ queryKey, exact: true });
+      }
     };
 
     unsubs.push(
@@ -71,6 +90,7 @@ export function useLibrarySync() {
           queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
           queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
           queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+          retryUnreadWaveforms();
         }
       })
     );
@@ -96,6 +116,7 @@ export function useLibrarySync() {
         queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
         queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
         queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+        retryUnreadWaveforms();
       })
     );
 
