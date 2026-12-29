@@ -14,6 +14,7 @@ const SORT_FIELDS: Array<{ field: SortField; label: string }> = [
   { field: 'duration', label: 'Length' },
   { field: 'pack',     label: 'Pack' },
   { field: 'added',    label: 'Date Added' },
+  { field: 'modified', label: 'Date Modified' },
 ];
 
 // Recency/usage fields read naturally newest/most first; the rest A→Z, low→high.
@@ -22,6 +23,7 @@ const DEFAULT_DIRECTION: Record<string, 'asc' | 'desc'> = {
   mostRecent: 'desc',
   mostUsed: 'desc',
   added: 'desc',
+  modified: 'desc',
 };
 
 export function SortDropdown() {
@@ -32,7 +34,13 @@ export function SortDropdown() {
   // nothing, so Relevance is only on the menu while there is something to
   // rank. The label still resolves when it is the active sort, which is the
   // moment between emptying the box and the store restoring the old sort.
-  const fields = hasQuery ? SORT_FIELDS : SORT_FIELDS.filter((f) => f.field !== 'relevance');
+  const onlyProjects = useFilterStore(
+    (s) => s.filters.types.length === 1 && s.filters.types[0] === 'project',
+  );
+  const fields = SORT_FIELDS.filter(
+    (f) =>
+      (f.field !== 'relevance' || hasQuery) && (f.field !== 'modified' || onlyProjects),
+  );
   const currentLabel =
     SORT_FIELDS.find((f) => f.field === sort.field)?.label ?? 'Sort';
 

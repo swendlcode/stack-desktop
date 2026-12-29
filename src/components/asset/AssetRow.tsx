@@ -293,8 +293,9 @@ export const AssetRow = memo(function AssetRow({
   // which program a file opens in is the thing you scan this list for. It is
   // shown once: the DAW column keeps the lettered badge only for the DAWs
   // that have no mark.
-  const projectDaw =
-    asset.type === "project" ? ((asset.meta as ProjectMeta | undefined)?.daw ?? null) : null;
+  const projectMeta =
+    asset.type === "project" ? (asset.meta as ProjectMeta | undefined) : undefined;
+  const projectDaw = projectMeta?.daw ?? null;
   const showsDawIcon = hasDawIcon(projectDaw);
 
   // The folder this file actually sits in. A "pack" is whatever folder sits
@@ -357,6 +358,14 @@ export const AssetRow = memo(function AssetRow({
     });
   };
 
+  // The timeline belongs to an opened project folder. A project file listed
+  // anywhere else has none to show, so it opens its details instead.
+  const hasTimeline = useUiStore(
+    (s) =>
+      asset.type === "project" &&
+      s.activePage === "projects" &&
+      s.browserViewMode === "project",
+  );
   const openProjectTimeline = () => {
     window.dispatchEvent(new CustomEvent("stack:open-project-timeline"));
   };
@@ -523,8 +532,12 @@ export const AssetRow = memo(function AssetRow({
         handleRowClick(e);
       }}
       onDoubleClick={() => {
-        if (asset.type === "project") {
+        if (hasTimeline) {
           openProjectTimeline();
+          return;
+        }
+        if (asset.type === "project") {
+          useUiStore.getState().openDetail(asset.id);
           return;
         }
         onOpenDetail?.(asset);
@@ -615,13 +628,14 @@ export const AssetRow = memo(function AssetRow({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              openProjectTimeline();
+              if (hasTimeline) openProjectTimeline();
+              else openInDaw();
             }}
             className={`flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-md transition-colors ${
               "text-gray-400 group-hover:text-stack-fire"
             }`}
-            aria-label="Open project timeline"
-            title="Open project timeline"
+            aria-label={hasTimeline ? "Open project timeline" : "Open in DAW"}
+            title={hasTimeline ? "Open project timeline" : "Open in DAW"}
           >
             <Element3 size={14} variant="Linear" color="currentColor" />
           </button>
@@ -635,7 +649,7 @@ export const AssetRow = memo(function AssetRow({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              if (asset.type === "project") {
+              if (hasTimeline) {
                 openProjectTimeline();
                 return;
               }
@@ -649,7 +663,7 @@ export const AssetRow = memo(function AssetRow({
                   : "text-stack-white"
             }`}
             title={
-              asset.type === "project"
+              hasTimeline
                 ? "Open project timeline"
                 : isDetailOpen
                   ? "Close details"
@@ -684,16 +698,55 @@ export const AssetRow = memo(function AssetRow({
             })()}
           </div>
         ) : viewType === "project" ? (
-          /* Projects: DAW + Date */
+          /* Projects: DAW + Time + Key + BPM + Date */
           <>
             <div className="flex flex-1 items-center justify-center gap-2">
-              {!showsDawIcon && <DawBadge meta={asset.meta as ProjectMeta} />}
+              {!showsDawIcon && <DawBadge meta={projectMeta ?? { daw: "" }} />}
+              {projectMeta?.version && (
+                <span className="mono truncate text-xs text-gray-400 sm:text-sm">
+                  {projectMeta.version}
+                </span>
+              )}
             </div>
+            {showTimeBadge && (
+              <div
+                className="mono hidden shrink-0 text-right text-xs text-gray-500 sm:block sm:text-sm"
+                style={cellWidthStyle("time")}
+              >
+                {formatDuration(asset.durationMs)}
+              </div>
+            )}
+            {showKeyBadge && (
+              <div
+                className="mono shrink-0 text-center text-xs sm:text-sm"
+                style={cellWidthStyle("key")}
+              >
+                {asset.keyNote ? (
+                  <span className="font-medium text-stack-white">
+                    {formatKey(asset.keyNote, asset.keyScale)}
+                  </span>
+                ) : (
+                  <span className="text-gray-700">—</span>
+                )}
+              </div>
+            )}
+            {showBpmBadge && (
+              <div
+                className="mono shrink-0 text-center text-xs sm:text-sm"
+                style={cellWidthStyle("bpm")}
+              >
+                {asset.bpm != null ? (
+                  <span className="font-medium text-stack-white">{formatBpm(asset.bpm)}</span>
+                ) : (
+                  <span className="text-gray-700">—</span>
+                )}
+              </div>
+            )}
             <div
               className="mono shrink-0 text-right text-xs sm:text-sm text-gray-500"
               style={cellWidthStyle("date")}
             >
-              {formatProjectDate(asset.updatedAt)}
+              {formatProjectDate(projectMeta?.lastModified ?? asset.updatedAt)}
             </div>
           </>
         ) : (

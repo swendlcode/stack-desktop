@@ -17,13 +17,26 @@ import {
   HeartAdd,
   Stop,
 } from "../ui/icons";
-import { formatBpm, formatDuration, formatKey } from "../../utils/formatters";
+import {
+  formatBpm,
+  formatDuration,
+  formatFileSize,
+  formatKey,
+  formatProjectDate,
+} from "../../utils/formatters";
 import { usePlayerStore } from "../../stores/playerStore";
 import { audioEngine } from "../../services/audioEngine";
 import { assetService } from "../../services/assetService";
+import { projectService } from "../../services/projectService";
 import { useQueryClient } from "@tanstack/react-query";
 import { assetQueryKeys } from "../../hooks/useAssets";
-import type { Asset, MidiMeta, PresetMeta, SampleMeta } from "../../types";
+import type {
+  Asset,
+  MidiMeta,
+  PresetMeta,
+  ProjectMeta,
+  SampleMeta,
+} from "../../types";
 
 export function AssetDetailPanel() {
   const detailAssetId = useUiStore((s) => s.detailAssetId);
@@ -114,19 +127,37 @@ function DetailBody({ asset }: { asset: Asset }) {
         </button>
       )}
 
-      <Section title="Overview">
-        <Row
-          label="BPM"
-          value={asset.bpm != null ? formatBpm(asset.bpm) : "—"}
-        />
-        <Row
-          label="Key"
-          value={asset.keyNote ? formatKey(asset.keyNote, asset.keyScale) : "—"}
-        />
-        <Row label="Duration" value={formatDuration(asset.durationMs)} />
-        <Row label="Instrument" value={asset.instrument ?? "—"} />
-        <Row label="Subtype" value={asset.subtype ?? "—"} />
-      </Section>
+      {asset.type === "project" && (
+        <button
+          onClick={() =>
+            projectService.openProject(asset).catch((err) => {
+              console.error("Failed to open project in DAW:", err);
+            })
+          }
+          className="flex items-center justify-center gap-2 rounded-md border border-stack-fire/40 bg-stack-fire/10 px-3 py-2 text-sm font-semibold text-stack-fire hover:bg-stack-fire/20"
+        >
+          <FolderOpen size={15} color="currentColor" variant="Linear" />
+          Open in DAW
+        </button>
+      )}
+
+      {asset.type === "project" ? (
+        <ProjectSection asset={asset} />
+      ) : (
+        <Section title="Overview">
+          <Row
+            label="BPM"
+            value={asset.bpm != null ? formatBpm(asset.bpm) : "—"}
+          />
+          <Row
+            label="Key"
+            value={asset.keyNote ? formatKey(asset.keyNote, asset.keyScale) : "—"}
+          />
+          <Row label="Duration" value={formatDuration(asset.durationMs)} />
+          <Row label="Instrument" value={asset.instrument ?? "—"} />
+          <Row label="Subtype" value={asset.subtype ?? "—"} />
+        </Section>
+      )}
 
       {asset.type === "sample" && (
         <Section title="Audio">
@@ -168,7 +199,7 @@ function DetailBody({ asset }: { asset: Asset }) {
         <PresetSection meta={asset.meta as PresetMeta} />
       )}
 
-      <SimilarSoundsSection asset={asset} />
+      {asset.type !== "project" && <SimilarSoundsSection asset={asset} />}
 
       <Section title="Library">
         <Row label="Pack" value={asset.packName ?? "—"} />
@@ -246,6 +277,42 @@ function PresetSection({ meta }: { meta: PresetMeta | undefined }) {
         value={meta.tags?.length ? meta.tags.join(", ") : "—"}
       />
     </Section>
+  );
+}
+
+function ProjectSection({ asset }: { asset: Asset }) {
+  const meta = (asset.meta ?? {}) as Partial<ProjectMeta>;
+  const plugins = meta.plugins ?? [];
+  const count = (n: number | undefined) => (n != null ? n.toLocaleString() : "—");
+  return (
+    <>
+      <Section title="Project">
+        <Row label="DAW" value={meta.daw ?? "—"} />
+        <Row label="Version" value={meta.version ?? "—"} />
+        <Row label="BPM" value={asset.bpm != null ? formatBpm(asset.bpm) : "—"} />
+        <Row
+          label="Key"
+          value={asset.keyNote ? formatKey(asset.keyNote, asset.keyScale) : "—"}
+        />
+        <Row label="Length" value={formatDuration(asset.durationMs)} />
+        <Row label="Tracks" value={count(meta.trackCount)} />
+        <Row label="Samples" value={count(meta.sampleCount)} />
+        <Row label="Modified" value={formatProjectDate(meta.lastModified)} />
+        <Row
+          label="File size"
+          value={meta.fileSizeBytes != null ? formatFileSize(meta.fileSizeBytes) : "—"}
+        />
+      </Section>
+      {plugins.length > 0 && (
+        <Section title={`Plugins (${plugins.length})`}>
+          {plugins.map((name) => (
+            <div key={name} className="break-words text-sm text-stack-white">
+              {name}
+            </div>
+          ))}
+        </Section>
+      )}
+    </>
   );
 }
 

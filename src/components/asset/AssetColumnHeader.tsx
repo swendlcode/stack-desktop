@@ -1,7 +1,7 @@
 /**
  * Sticky column header that mirrors AssetRow's layout. Per-type column sets
  * (samples/midi keep waveform/time/key/bpm; presets show only Plugin; projects
- * show DAW + Date) are driven by the `viewType` prop. Right-click opens a menu
+ * show DAW + Time + Key + BPM + Date) are driven by the `viewType` prop. Right-click opens a menu
  * that toggles column visibility and row density (persisted in Settings).
  *
  * This is also the only place a column can be resized: the handles live on the
@@ -159,6 +159,27 @@ export function AssetColumnHeader({
             <div className="flex flex-1 items-center justify-center">
               <span className={LABEL_CLS}>DAW</span>
             </div>
+            {showTimeBadge && (
+              <div
+                className="relative hidden shrink-0 text-right sm:block"
+                style={cellWidthStyle('time')}
+              >
+                <span className={MONO_CLS}>Time</span>
+                <ColumnResizeHandle col="time" />
+              </div>
+            )}
+            {showKeyBadge && (
+              <div className="relative shrink-0 text-center" style={cellWidthStyle('key')}>
+                <span className={MONO_CLS}>Key</span>
+                <ColumnResizeHandle col="key" />
+              </div>
+            )}
+            {showBpmBadge && (
+              <div className="relative shrink-0 text-center" style={cellWidthStyle('bpm')}>
+                <span className={MONO_CLS}>BPM</span>
+                <ColumnResizeHandle col="bpm" />
+              </div>
+            )}
             <div className="relative shrink-0 text-right" style={cellWidthStyle('date')}>
               <span className={MONO_CLS}>Date</span>
               <ColumnResizeHandle col="date" />

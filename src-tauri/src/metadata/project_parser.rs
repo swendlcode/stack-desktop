@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::metadata::als_scan;
 
 /// Cap at index time so a playlist with thousands of clips can't bloat
 /// the asset row's meta JSON or the IPC payload.
@@ -16,6 +17,10 @@ pub struct ProjectMeta {
     pub version: Option<String>,
     pub track_count: Option<u32>,
     pub tempo: Option<f32>,
+    /// Arrangement length at the project's tempo; tempo automation is not followed.
+    pub length_ms: Option<i64>,
+    /// Root note and "major" / "minor", when the project says.
+    pub key: Option<(&'static str, &'static str)>,
     pub time_signature: Option<String>,
     pub last_modified: Option<u64>,
     pub plugins: Vec<String>,
@@ -123,8 +128,23 @@ pub fn parse(path: &Path) -> Result<ProjectMeta> {
     let (tempo, time_signature) = extract_from_filename(path);
 
     // Try to extract additional metadata for supported formats
+    let mut tempo = tempo;
+    let mut length_ms = None;
+    let mut key = None;
     let (mut version, mut track_count, mut plugins, mut sample_count) = match ext.as_str() {
-        "als" => parse_ableton_basic(path),
+        "als" => match read_als(path) {
+            Some(info) => {
+                // The set's own tempo wins over a guess from the filename.
+                tempo = info.tempo.or(tempo);
+                key = info.key;
+                length_ms = info
+                    .arrangement_beats
+                    .zip(info.tempo)
+                    .map(|(beats, bpm)| (beats * 60_000.0 / f64::from(bpm)).round() as i64);
+                (info.version, Some(info.track_count), info.plugins, Some(info.sample_count))
+            }
+            None => (None, None, Vec::new(), None),
+        },
         "rpp" => parse_reaper_basic(path),
         _ => (None, None, Vec::new(), None),
     };
@@ -141,7 +161,6 @@ pub fn parse(path: &Path) -> Result<ProjectMeta> {
     let mut ppq: Option<u16> = None;
     let mut clips: Vec<PlaylistClip> = Vec::new();
     let mut arrangements: Vec<Arrangement> = Vec::new();
-    let mut tempo = tempo;
     let mut time_signature = time_signature;
 
     if ext == "flp" {
@@ -184,6 +203,8 @@ pub fn parse(path: &Path) -> Result<ProjectMeta> {
         version,
         track_count,
         tempo,
+        length_ms,
+        key,
         time_signature,
         last_modified,
         plugins,
@@ -1037,45 +1058,14 @@ fn extract_from_filename(path: &Path) -> (Option<f32>, Option<String>) {
     (tempo, time_signature)
 }
 
-/// Basic Ableton Live project parsing - extract minimal info from .als files
-fn parse_ableton_basic(path: &Path) -> (Option<String>, Option<u32>, Vec<String>, Option<u32>) {
-    // .als files are gzip-compressed XML (rarely stored uncompressed).
-    // Reading them as UTF-8 always failed on the gzip container, so Ableton
-    // metadata extraction was silently a no-op — decompress (bounded) instead.
-    match read_als_xml(path) {
-        Some(content) => {
-            let version = extract_version_from_xml(&content, "Creator");
-            let track_count = count_xml_elements(&content, "MidiTrack") +
-                             count_xml_elements(&content, "AudioTrack");
-            let plugins = extract_plugin_names(&content);
-            let sample_count = count_xml_elements(&content, "SampleRef");
-
-            (version, Some(track_count), plugins, Some(sample_count))
-        }
-        None => (None, None, Vec::new(), None),
-    }
-}
-
-/// Read an .als as XML: gunzip when it has the gzip magic, plain read
-/// otherwise. Both the compressed input and the decompressed output are
-/// size-capped so a giant project can't be buffered whole into memory.
-fn read_als_xml(path: &Path) -> Option<String> {
-    use std::io::Read;
-
-    let size = fs::metadata(path).ok()?.len();
-    if size > MAX_TEXT_PROJECT_BYTES {
+/// Read version, tracks, tempo, plugins and sample references from an .als.
+/// The compressed size is capped; the XML itself is streamed, never buffered.
+fn read_als(path: &Path) -> Option<als_scan::AlsInfo> {
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_TEXT_PROJECT_BYTES {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder =
-            flate2::read::GzDecoder::new(&bytes[..]).take(MAX_TEXT_PROJECT_BYTES * 4);
-        let mut xml = String::new();
-        decoder.read_to_string(&mut xml).ok()?;
-        Some(xml)
-    } else {
-        String::from_utf8(bytes).ok()
-    }
+    als_scan::scan(std::io::BufReader::with_capacity(64 * 1024, file)).ok()
 }
 
 /// Basic Reaper project parsing - extract info from .rpp files
@@ -1098,41 +1088,6 @@ fn parse_reaper_basic(path: &Path) -> (Option<String>, Option<u32>, Vec<String>,
         }
         Err(_) => (None, None, Vec::new(), None),
     }
-}
-
-fn extract_version_from_xml(content: &str, tag: &str) -> Option<String> {
-    let pattern = format!(r#"{}\s+Version="([^"]+)""#, tag);
-    regex::Regex::new(&pattern)
-        .ok()?
-        .captures(content)?
-        .get(1)?
-        .as_str()
-        .to_string()
-        .into()
-}
-
-fn count_xml_elements(content: &str, element: &str) -> u32 {
-    let pattern = format!(r"<{}", element);
-    regex::Regex::new(&pattern)
-        .map(|re| re.find_iter(content).count() as u32)
-        .unwrap_or(0)
-}
-
-fn extract_plugin_names(content: &str) -> Vec<String> {
-    let mut plugins = Vec::new();
-    
-    // Look for VST plugin references
-    if let Ok(re) = regex::Regex::new(r#"PlugName="([^"]+)""#) {
-        for cap in re.captures_iter(content) {
-            if let Some(name) = cap.get(1) {
-                plugins.push(name.as_str().to_string());
-            }
-        }
-    }
-    
-    plugins.sort();
-    plugins.dedup();
-    plugins
 }
 
 fn extract_reaper_version(content: &str) -> Option<String> {

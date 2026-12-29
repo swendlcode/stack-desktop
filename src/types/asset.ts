@@ -1,7 +1,7 @@
 export type AssetType = 'sample' | 'midi' | 'preset' | 'project';
 export type IndexStatus = 'pending' | 'indexed' | 'missing' | 'error';
 export type KeyScale = 'major' | 'minor';
-export type BpmSource = 'filename' | 'audio_analysis' | 'midi';
+export type BpmSource = 'filename' | 'audio_analysis' | 'midi' | 'project';
 
 export interface MidiNote {
   pitch: number;

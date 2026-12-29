@@ -538,7 +538,7 @@ impl Indexer {
 
         let now = unix_now();
 
-        let (mut duration_ms, mut sample_rate, mut channels, mut meta_value, mut eff_bpm, eff_key_note, eff_key_scale) =
+        let (mut duration_ms, mut sample_rate, mut channels, mut meta_value, mut eff_bpm, mut eff_key_note, mut eff_key_scale) =
             (None, None, None, serde_json::json!({}), bpm, key_note, key_scale);
 
         let (mut bpm_source, mut key_source) = (None::<String>, None::<String>);
@@ -579,6 +579,13 @@ impl Indexer {
             }
             "project" => {
                 if let Ok(project) = project_parser::parse(&path) {
+                    duration_ms = project.length_ms;
+                    // Chosen in the DAW, so it beats a guess from the filename.
+                    if let Some((note, scale)) = project.key {
+                        eff_key_note = Some(note.into());
+                        eff_key_scale = Some(scale.into());
+                        key_source = Some("project".into());
+                    }
                     if eff_bpm.is_none() && project.tempo.is_some() {
                         eff_bpm = project.tempo;
                         bpm_source = Some("filename".into());
