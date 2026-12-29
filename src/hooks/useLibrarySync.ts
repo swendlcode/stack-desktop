@@ -31,6 +31,12 @@ export function useLibrarySync() {
   useEffect(() => {
     const unsubs: Array<Promise<() => void>> = [];
 
+    const refreshLibrary = () => {
+      queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
+      queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
+      queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+    };
+
     // Moving or deleting a folder sends one event per file. Refreshing on each
     // refetches the list and the tree every time, and with waveforms still
     // included 1,335 deletions made ~40,000 backend calls and took the webview
@@ -41,9 +47,7 @@ export function useLibrarySync() {
       const refresh = () => {
         deleteRefreshTimerRef.current = null;
         lastDeleteRefreshAtRef.current = Date.now();
-        queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
-        queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
-        queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+        refreshLibrary();
       };
       const wait = lastDeleteRefreshAtRef.current + DELETE_REFRESH_INTERVAL_MS - Date.now();
       if (wait <= 0) refresh();
@@ -87,9 +91,7 @@ export function useLibrarySync() {
         // When scanning finishes, do a final full invalidation
         if (!e.payload.isScanning && e.payload.queued === 0 && e.payload.total > 0) {
           if (debounceRef.current) clearTimeout(debounceRef.current);
-          queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
-          queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
-          queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+          refreshLibrary();
           retryUnreadWaveforms();
         }
       })
@@ -113,9 +115,7 @@ export function useLibrarySync() {
     unsubs.push(
       listen('stack://reconcile-complete', () => {
         if (debounceRef.current) clearTimeout(debounceRef.current);
-        queryClient.invalidateQueries({ queryKey: assetQueryKeys.all });
-        queryClient.invalidateQueries({ queryKey: packQueryKeys.all });
-        queryClient.invalidateQueries({ queryKey: libraryTreeKey });
+        refreshLibrary();
         retryUnreadWaveforms();
       })
     );
